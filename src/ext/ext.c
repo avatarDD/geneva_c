@@ -360,9 +360,12 @@ static void log_prof(const char *what, int i, const ct_flow *f)
     sb_free(&l);
 }
 
-/* zapret2's ctrack->hostname: the host name the L7 found (once; it goes
- * into the ipcache for the server's address) or, for the client's packet
- * before the flow's first search, the one the ipcache has for the server */
+/* zapret2's ctrack->hostname: the host name the L7 found (it goes into
+ * the ipcache for the server's address) or, for the client's packet before
+ * the flow's first search, the one the ipcache has for the server. A name
+ * that changes mid-flow (a CONNECT proxy, HTTP coalescing) starts over:
+ * the checks of the old name are not the new one's (zapret2 v1.0.8 forces
+ * rediscovery for the same reason). */
 static void flow_host(ct_flow *f, int reverse, const char *host, uint64_t now)
 {
     char hb[XL7_HOST_MAX];
@@ -372,7 +375,22 @@ static void flow_host(ct_flow *f, int reverse, const char *host, uint64_t now)
         free(f->chost);
         f->chost = xstrdup(hb);
         f->chost_disc = 1;
+        f->xcheck = 0;
+        f->ah_check = 0;
+        f->xprof_host = 0;
         xipc_put_host(f->ver, f->srv, hb, f->chost_ip, now);
+    } else if (host && f->chost) {
+        int nip = xhost_norm(host, hb, sizeof(hb));
+        if (nip != f->chost_ip || strcmp(hb, f->chost)) {
+            free(f->chost);
+            f->chost = xstrdup(hb);
+            f->chost_ip = (uint8_t)nip;
+            f->xcheck = 0;
+            f->ah_check = 0;
+            f->xprof_host = 0; /* pick() looks the profile up again */
+            xipc_put_host(f->ver, f->srv, hb, f->chost_ip, now);
+            LOGD("ipcache", "flow %u->%u: the host name changed, now %s", f->cport, f->sport, hb);
+        }
     } else if (!host && !f->chost && !f->xprof_done && !reverse &&
                xipc_get_host(f->ver, f->srv, hb, sizeof(hb), &ip)) {
         f->chost = xstrdup(hb);
@@ -381,15 +399,16 @@ static void flow_host(ct_flow *f, int reverse, const char *host, uint64_t now)
     }
 }
 
-/* The hostlist check of dp_rediscovery once the flow's host name is known:
- * a host that does not pass the lists of the flow's profile gets no
- * strategy (the profile stays the flow's: an autolist profile wins without
- * the check, then watches the host) */
+/* The hostlist check of dp_rediscovery once the flow's host name is known
+ * (found by the L7 or taken from the ipcache: zapret2 v1.0.8 checks the
+ * cached names the same way): a host that does not pass the lists of the
+ * flow's profile gets no strategy (the profile stays the flow's: an
+ * autolist profile wins without the check, then watches the host) */
 static void flow_check(ct_flow *f)
 {
     xprofile *P = g_prof.v[f->xprof];
     int excluded = 0;
-    if (!f->chost_disc || f->xcheck || xprof_hostlists_empty(P))
+    if (!f->chost || f->xcheck || xprof_hostlists_empty(P))
         return;
     if (xprof_hosts(P, f->chost, f->chost_ip, &excluded)) {
         f->xcheck = 1;
@@ -423,8 +442,14 @@ static int pick(const gpkt *p, ct_flow *f, strat_dir dir, int reverse, int l7, c
     if (!p && !f)
         return -1;
     if (f && p && p->l4 != LAYER_TCP && p->l4 != LAYER_UDP) {
-        if (f->xprof_done && f->xprof >= 0)
-            return f->xprof;
+        if (f->xprof_done && f->xprof >= 0) {
+            /* an ICMP error (or another L4) of the flow goes with the
+             * flow's profile and its host name's verdict: a checked name
+             * that failed gets no desync either, an unchecked one is
+             * checked now (zapret2 v1.0.8 negcheck of the ICMP errors) */
+            flow_check(f);
+            return f->xcheck == 2 ? -1 : f->xprof;
+        }
         f = NULL;
     }
     if (!f) {
@@ -437,8 +462,9 @@ static int pick(const gpkt *p, ct_flow *f, strat_dir dir, int reverse, int l7, c
             host = cb;
         match_of(&m, p, NULL, dir, l7, host, mark, ssid, hb, sizeof(hb));
         i = xprof_find(&g_prof, &m, 0);
-        /* a name the L7 found is checked (dp_rediscovery), a cached one not */
-        if (i >= 0 && host && host != cb && !xprof_hostlists_empty(g_prof.v[i]) &&
+        /* dp_rediscovery: a host that fails the lists of the profile it
+         * matched gets no strategy, the L7's name or the cache's */
+        if (i >= 0 && host && !xprof_hostlists_empty(g_prof.v[i]) &&
             !xprof_hosts(g_prof.v[i], m.host, m.host_ip, NULL))
             return -1;
         return i;
@@ -453,6 +479,8 @@ static int pick(const gpkt *p, ct_flow *f, strat_dir dir, int reverse, int l7, c
             log_prof("new", i, f);
         else if (i != f->xprof)
             log_prof(new_host ? "host known, changed" : "L7 known, changed", i, f);
+        if (i != f->xprof)
+            f->ah_check = 0; /* dp_changed: the watch state is the old profile's */
         f->xprof = (int16_t)i;
         f->xprof_l7 = (uint8_t)l7;
         f->xprof_host = f->chost_disc;

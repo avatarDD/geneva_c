@@ -932,7 +932,7 @@ TEST(xact_blobs)
     CHECK_INT(q->len, 620);
     CHECK(q->data[0] == 0x40 && q->data[619] == 0);
     {
-        int l7;
+        int l7 = L7_UNKNOWN;
         CHECK_INT(l7_probe(t->data, t->len, 1, 0, 1, 0, &l7), L7P_TLS_CLIENT_HELLO);
         CHECK_INT(l7_probe(h->data, h->len, 1, 0, 1, 0, &l7), L7P_HTTP_REQ);
     }
