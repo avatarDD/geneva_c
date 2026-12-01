@@ -207,10 +207,14 @@ static void set_l7(ct_flow *f, int l7)
 
 static void set_host(xl7 *x, ct_flow *f, int found)
 {
-    if (!found || !x->host[0])
+    if (!found || !x->host[0] || !f)
         return;
-    if (f && !f->host)
-        f->host = xstrdup(x->host);
+    /* zapret2's ctrack->hostname is the LATEST name the L7 parsed (v1.0.8:
+     * a name that changes mid-flow is a rediscovery), not the first only */
+    if (f->host && !strcmp(f->host, x->host))
+        return;
+    free(f->host);
+    f->host = xstrdup(x->host);
 }
 
 static void cancel(xl7 *x, ct_flow *f, xl7_replay_fn fn, void *ud)

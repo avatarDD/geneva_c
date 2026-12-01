@@ -841,6 +841,273 @@ TEST(ah_ipcache_pick)
     CHECK_INT((int)xlists_count(), 0);
 }
 
+/* mk() builds to A1: patch the chosen server's address back in */
+static size_t to_srv(uint8_t *b, size_t n, const uint8_t *srv, int in)
+{
+    memcpy(b + (in ? 12 : 16), srv, 4);
+    put16(b + 10, 0);
+    put16(b + 10, inet_csum(b, 20, 0));
+    return n;
+}
+
+/* The IP cache in the autolist (zapret2 v1.0.8): a cached name is checked
+ * like a found one; the flow gets no strategy until the name is listed */
+TEST(ah_ipcache_watch)
+{
+    static const uint8_t dns[4] = {8, 8, 8, 8}, cli[4] = {10, 0, 0, 2};
+    static const char reqnh[] = "GET / HTTP/1.1\r\n\r\n";
+    const char *f = tmp("ipcache-watch.txt");
+    const char *v[] = {"--ext", "-s", "\\/", "--filter-tcp", "80", "--hostlist-auto", f,
+                       "--hostlist-auto-fail-threshold", "2", "--new", "-s", "[TCP:flags:S]-drop-| \\/",
+                       "--ext-ipcache-hostname", NULL};
+    uint8_t a[512], b[600];
+    size_t an = dns_answer(a, "www.example.org", 1), n;
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    char *d;
+    remove(f);
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("\\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out;
+    n = mk_udp(b, dns, cli, 53, 5353, a, an);
+    go(x, cmd, b, n, DIR_IN, 1000);
+    /* the name from the cache is not in the autolist yet: no strategy,
+     * the autolist watches it */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43001, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 2000);
+    CHECK(st == NULL);
+    go(x, cmd, b, to_srv(b, mk(b, 43001, 1, 0x12, 5000, 1001, ""), A2, 1), DIR_IN, 2001);
+    go(x, cmd, b, to_srv(b, mk(b, 43001, 0, 0x10, 1001, 5001, ""), A2, 0), DIR_OUT, 2002);
+    st = go(x, cmd, b, to_srv(b, mk(b, 43001, 0, 0x18, 1001, 5001, reqnh), A2, 0), DIR_OUT, 2003);
+    CHECK(st == NULL);
+    for (int k = 0; k < 3; k++)
+        CHECK(go(x, cmd, b, to_srv(b, mk(b, 43001, 0, 0x18, 1001, 5001, reqnh), A2, 0), DIR_OUT,
+                 2100 + (uint64_t)k) == NULL);
+    d = slurp(f);
+    CHECK_STR(d, "");
+    free(d);
+    /* a second flow: the second failure puts the name into the list */
+    go(x, cmd, b, to_srv(b, mk(b, 43002, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 3000);
+    go(x, cmd, b, to_srv(b, mk(b, 43002, 1, 0x12, 5000, 1001, ""), A2, 1), DIR_IN, 3001);
+    go(x, cmd, b, to_srv(b, mk(b, 43002, 0, 0x10, 1001, 5001, ""), A2, 0), DIR_OUT, 3002);
+    go(x, cmd, b, to_srv(b, mk(b, 43002, 0, 0x18, 1001, 5001, reqnh), A2, 0), DIR_OUT, 3003);
+    for (int k = 0; k < 3; k++)
+        go(x, cmd, b, to_srv(b, mk(b, 43002, 0, 0x18, 1001, 5001, reqnh), A2, 0), DIR_OUT, 3100 + (uint64_t)k);
+    d = slurp(f);
+    CHECK_STR(d, "www.example.org\n");
+    free(d);
+    /* the third flow: the name is in the autolist, the strategy runs */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43003, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 4000);
+    CHECK(st == cmd);
+out:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(f);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
+/* A host name that changes mid-flow (zapret2 v1.0.8): the checks start
+ * over; the autolist watches the new name, not the old one */
+TEST(ah_host_change)
+{
+    static const char reqb[] = "GET / HTTP/1.1\r\nHost: b.com\r\n\r\n";
+    const char *f = tmp("host-change.txt");
+    const char *v[] = {"--ext", "-s", "\\/", "--filter-tcp", "80", "--hostlist-auto", f,
+                       "--hostlist-auto-fail-threshold", "1", NULL};
+    uint8_t b[600];
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    char *d;
+    remove(f);
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("\\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out;
+    st = open_req(x, cmd, 45001, 1000); /* the request names a.com */
+    CHECK(st == NULL);
+    /* b.com from now on: the watch of the flow follows it, and the
+     * failure of b.com is not a.com's */
+    st = go(x, cmd, b, mk(b, 45001, 0, 0x18, 1001 + (uint32_t)strlen(REQ), 5001, reqb), DIR_OUT, 1100);
+    CHECK(st == NULL);
+    for (int k = 0; k < 3; k++)
+        CHECK(go(x, cmd, b, mk(b, 45001, 0, 0x18, 1001 + (uint32_t)strlen(REQ), 5001, reqb), DIR_OUT,
+                 1200 + (uint64_t)k) == NULL);
+    d = slurp(f);
+    CHECK_STR(d, "b.com\n");
+    free(d);
+    /* back to a.com: the flow's watch is done (a failure is final), a
+     * later name does not open it again */
+    st = go(x, cmd, b, mk(b, 45001, 0, 0x18, 1001 + (uint32_t)(strlen(REQ) + strlen(reqb)), 5001, REQ),
+            DIR_OUT, 1300);
+    CHECK(st == NULL);
+    for (int k = 0; k < 3; k++)
+        CHECK(go(x, cmd, b, mk(b, 45001, 0, 0x18, 1001 + (uint32_t)(strlen(REQ) + strlen(reqb)), 5001, REQ),
+                 DIR_OUT, 1400 + (uint64_t)k) == NULL);
+    d = slurp(f);
+    CHECK_STR(d, "b.com\n");
+    free(d);
+out:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(f);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
+/* An ICMP error from srv about cli's flow at cport (seq SEQ) */
+static size_t mk_icmp3_flow(uint8_t *b, const uint8_t *srv, const uint8_t *cli, unsigned cport, uint32_t seq)
+{
+    memset(b, 0, 56);
+    b[0] = 0x45;
+    put16(b + 2, 56);
+    b[8] = 64;
+    b[9] = 1;
+    memcpy(b + 12, srv, 4);
+    memcpy(b + 16, cli, 4);
+    b[20] = 3; /* dest unreachable */
+    b[21] = 1; /* host unreachable */
+    b[28] = 0x45; /* the inner IP header */
+    put16(b + 30, 28);
+    b[37] = 6; /* the inner protocol: TCP */
+    memcpy(b + 40, cli, 4);
+    memcpy(b + 44, srv, 4);
+    put16(b + 48, cport);
+    put16(b + 50, 80);
+    put32(b + 52, seq);
+    put16(b + 10, inet_csum(b, 20, 0));
+    return 56;
+}
+
+/* An ICMP error from srv about a flow of cli that never was */
+static size_t mk_icmp3(uint8_t *b, const uint8_t *srv, const uint8_t *cli)
+{
+    return mk_icmp3_flow(b, srv, cli, 49000, 9999);
+}
+
+/* An ICMP error with no flow of its own: the cached name of the server
+ * that sent it is checked like a found one (the no-flow dp_find) */
+TEST(ah_ipcache_noflow)
+{
+    static const uint8_t dns[4] = {8, 8, 8, 8}, cli[4] = {10, 0, 0, 2};
+    const char *f = tmp("ipcache-noflow.txt");
+    const char *v[] = {"--ext", "-s", "\\/", "--filter-icmp", "3:1", "--hostlist-auto", f,
+                       "--ext-ipcache-hostname", "--new", "-s", "\\/", NULL};
+    uint8_t a[512], b[600];
+    size_t an = dns_answer(a, "www.example.org", 1), n;
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    FILE *fp;
+    remove(f);
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("\\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out2;
+    n = mk_udp(b, dns, cli, 53, 5353, a, an);
+    go(x, cmd, b, n, DIR_IN, 1000);
+    /* the server says unreachable about a flow that never was: its own
+     * cached name decides, and the name is not in the autolist */
+    n = mk_icmp3(b, A2, cli);
+    st = go(x, cmd, b, n, DIR_IN, 2000);
+    CHECK(st == NULL);
+    xoff_free(x);
+    ext_reset();
+    /* the name in the list: the error is desynchronized */
+    fp = fopen(f, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        fputs("www.example.org\n", fp);
+        fclose(fp);
+    }
+    CHECK_INT(activate(v), 0);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out2;
+    n = mk_udp(b, dns, cli, 53, 5353, a, an);
+    go(x, cmd, b, n, DIR_IN, 1000);
+    n = mk_icmp3(b, A2, cli);
+    st = go(x, cmd, b, n, DIR_IN, 2000);
+    CHECK(st == cmd);
+out2:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(f);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
+/* An ICMP error of a live flow (zapret2 v1.0.8): the error follows the
+ * verdict of the flow's host name — a name that failed the profile's
+ * lists gets no desync for its errors either */
+TEST(ah_icmp_flow_verdict)
+{
+    static const uint8_t cli[4] = {10, 0, 0, 2};
+    const char *f = tmp("icmp-flow.txt");
+    const char *v[] = {"--ext", "-s", "[TCP:flags:S]-drop-| \\/", "--filter-tcp", "80",
+                       "--hostlist-auto", f, NULL};
+    uint8_t b[600];
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    FILE *fp;
+    remove(f);
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("[TCP:flags:S]-drop-| \\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (x && cmd) {
+        go(x, cmd, b, mk(b, 43100, 0, 0x02, 1000, 0, ""), DIR_OUT, 1000);
+        go(x, cmd, b, mk(b, 43100, 1, 0x12, 5000, 1001, ""), DIR_IN, 1001);
+        go(x, cmd, b, mk(b, 43100, 0, 0x10, 1001, 5001, ""), DIR_OUT, 1002);
+        /* no host name yet, no profile either: the error passes as the
+         * flow's own packets do (pr_pick: port 443) */
+        st = go(x, cmd, b, mk_icmp3_flow(b, A1, cli, 43100, 1001), DIR_IN, 1003);
+        CHECK(st == NULL);
+        /* the request's name is not in the autolist: neither the request
+         * nor the error about it is desynchronized */
+        st = go(x, cmd, b, mk(b, 43100, 0, 0x18, 1001, 5001, REQ), DIR_OUT, 1004);
+        CHECK(st == NULL);
+        st = go(x, cmd, b, mk_icmp3_flow(b, A1, cli, 43100, 1001), DIR_IN, 1005);
+        CHECK(st == NULL);
+    }
+    xoff_free(x);
+    ext_reset();
+    /* the name in the autolist: the flow works again, and so does the
+     * error about it */
+    fp = fopen(f, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        fputs("a.com\n", fp);
+        fclose(fp);
+    }
+    CHECK_INT(activate(v), 0);
+    x = xoff_new();
+    if (x && cmd) {
+        st = open_req(x, cmd, 43100, 2000);
+        CHECK(st == cmd);
+        st = go(x, cmd, b, mk_icmp3_flow(b, A1, cli, 43100, 1001), DIR_IN, 2004);
+        CHECK(st == cmd);
+    }
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(f);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
 TEST(ah_ttl)
 {
     const char *v[] = {"--ext", "-s", "\\/", NULL};
@@ -878,6 +1145,10 @@ void suite_autolist(void)
     RUN(ah_success);
     RUN(ah_udp);
     RUN(ah_ipcache_pick);
+    RUN(ah_ipcache_watch);
+    RUN(ah_host_change);
+    RUN(ah_ipcache_noflow);
+    RUN(ah_icmp_flow_verdict);
     RUN(ah_ttl);
 }
 

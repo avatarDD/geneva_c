@@ -58,7 +58,7 @@ winws2, dvtws2 и его скрипты). Ниже — матрица парит
 | C3 | списки в gzip | свой inflate (gzip, RFC 1951/1952) | есть | X6b |
 | C4 | перечитывание списков по изменению файла и по SIGHUP | перечитывание по времени файла (не чаще раза в секунду); команда `reload_lists` | с отличием: проверка времени файла раз в секунду | X6b |
 | C5 | `--hostlist-auto` + `fail-threshold` (3), `fail-time` (60), `retrans-threshold` (3), `retrans-maxseq` (32768), `retrans-reset` (1), `incoming-maxseq` (4096), `udp-out` (4), `udp-in` (1), `--hostlist-auto-debug` | `--hostlist-auto` и его пороги, `--hostlist-auto-debug`; детекторы `--ext-auto` их дополняют | с отличием: RST клиенту — только на NFQUEUE | X6c |
-| C6 | `ipcache`: ip→имя хоста из DNS-ответов, ip+интерфейс→TTL для autottl на первом пакете; `--ipcache-lifetime` (7200), `--ipcache-hostname` | `--ext-ipcache-lifetime`, `--ext-ipcache-hostname` | есть | X6c |
+| C6 | `ipcache`: ip→имя хоста из DNS-ответов, ip+интерфейс→TTL для autottl на первом пакете; `--ipcache-lifetime` (7200), `--ipcache-hostname`; кешированное имя проверяется списками и автосписком, смена имени в потоке перезапускает поиск профиля, ошибки ICMP потока — negcheck по вердикту имени | `--ext-ipcache-lifetime`, `--ext-ipcache-hostname`; кеш, проверка имён и negcheck ошибок ICMP — как в zapret2 v1.0.8 | есть | X6c |
 | C7 | `--payload-disable`, `--reasm-disable` | `--ext-reasm-disable`, `--ext-reasm-max`, `--ext-payload-disable` | есть | X4 |
 
 ## D. Conntrack, позиции, диапазоны
