@@ -911,6 +911,106 @@ out:
     CHECK_INT((int)xlists_count(), 0);
 }
 
+/* A name the ipcache only answers after the flow's first search (the L4
+ * observation of the review): the search runs again when it arrives */
+TEST(ah_ipcache_late_name)
+{
+    static const uint8_t dns[4] = {8, 8, 8, 8}, cli[4] = {10, 0, 0, 2};
+    const char *h = tmp("late-name.txt");
+    const char *v[] = {"--ext", "-s", "\\/", "--filter-tcp", "80", "--hostlist", h,
+                       /* the DNS itself needs a profile to be parsed into the cache */
+                       "--new", "-s", "\\/", "--filter-udp", "53", "--ext-ipcache-hostname", NULL};
+    uint8_t a[512], b[600];
+    size_t an, n;
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    FILE *fp;
+
+    remove(h);
+    fp = fopen(h, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        fputs("www.example.org\n", fp);
+        fclose(fp);
+    }
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("\\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out;
+    an = dns_answer(a, "www.example.org", 1);
+    /* no name yet, the list profile cannot match: no strategy */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43004, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 1000);
+    CHECK(st == NULL);
+    /* the flow settles, then the cache learns the name: the query first,
+     * so the DNS flow's server is 8.8.8.8:53 and the catcher profile takes it */
+    go(x, cmd, b, mk_udp(b, cli, dns, 5355, 53, "", 0), DIR_OUT, 1500);
+    go(x, cmd, b, mk_udp(b, dns, cli, 53, 5355, a, an), DIR_IN, 1501);
+    /* the same SYN again: the cached name runs the search, the list passes */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43004, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 2000);
+    CHECK(st == cmd);
+out:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(h);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
+/* The same late name switches the flow's profile: the search that ran
+ * nameless picked the fallback, the name picks the list profile */
+TEST(ah_ipcache_late_switch)
+{
+    static const uint8_t dns[4] = {8, 8, 8, 8}, cli[4] = {10, 0, 0, 2};
+    const char *h = tmp("late-switch.txt");
+    const char *v[] = {"--ext", "-s", "[TCP:flags:S]-drop-| \\/", "--filter-tcp", "80", "--hostlist", h,
+                       "--new", "-s", "\\/", "--filter-tcp", "80",
+                       /* the DNS itself needs a profile to be parsed into the cache */
+                       "--new", "-s", "\\/", "--filter-udp", "53", "--ext-ipcache-hostname", NULL};
+    uint8_t a[512], b[600];
+    size_t an, n;
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    sbuf e;
+    FILE *fp;
+
+    remove(h);
+    fp = fopen(h, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        fputs("www.example.org\n", fp);
+        fclose(fp);
+    }
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("[TCP:flags:S]-drop-| \\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out;
+    an = dns_answer(a, "www.example.org", 1);
+    /* nameless: the fallback profile's own strategy */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43005, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 1000);
+    CHECK(st != NULL);
+    CHECK(st != cmd);
+    /* the cache learns the name: the query first, so the DNS flow's
+     * server is 8.8.8.8:53 and the catcher profile takes the answer */
+    go(x, cmd, b, mk_udp(b, cli, dns, 5356, 53, "", 0), DIR_OUT, 1500);
+    go(x, cmd, b, mk_udp(b, dns, cli, 53, 5356, a, an), DIR_IN, 1501);
+    /* the same SYN comes again: the name picks the list profile */
+    st = go(x, cmd, b, to_srv(b, mk(b, 43005, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 2000);
+    CHECK(st == cmd);
+out:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(h);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
 /* A host name that changes mid-flow (zapret2 v1.0.8): the checks start
  * over; the autolist watches the new name, not the old one */
 TEST(ah_host_change)
@@ -1146,6 +1246,8 @@ void suite_autolist(void)
     RUN(ah_udp);
     RUN(ah_ipcache_pick);
     RUN(ah_ipcache_watch);
+    RUN(ah_ipcache_late_name);
+    RUN(ah_ipcache_late_switch);
     RUN(ah_host_change);
     RUN(ah_ipcache_noflow);
     RUN(ah_icmp_flow_verdict);

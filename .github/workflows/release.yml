@@ -29,7 +29,7 @@ jobs:
       WINDIVERT_VERSION: 2.2.2
       WINDIVERT_SHA256: 63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Tools (qemu-user for the unit tests of foreign targets)

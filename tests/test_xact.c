@@ -334,8 +334,8 @@ static const char *layout(pktlist *out)
     buf[0] = 0;
     for (size_t i = 0; i < out->n && k < sizeof(buf) - 40; i++) {
         gpkt *p = out->v[i];
-        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s%ld:%zu", i ? "," : "", p->xgen ? "" : "o",
-                              (long)(int32_t)(p->seq - SEQ), p->payload_len);
+        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s%ld:%llu", i ? "," : "", p->xgen ? "" : "o",
+                              (long)(int32_t)(p->seq - SEQ), (unsigned long long)p->payload_len);
     }
     return buf;
 }
@@ -368,18 +368,18 @@ TEST(xact_split_disorder)
     char exp[100];
 
     runx("[TCP:flags:PA]-xsplit{pos=5,host}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "0:5,5:17,22:%zu", HTTP_LEN - 22);
+    snprintf(exp, sizeof(exp), "0:5,5:17,22:%llu", (unsigned long long)(HTTP_LEN - 22));
     CHECK_STR(layout(&out), exp);
     CHECK(covers(&out, 0));
     pktlist_free(&out);
     /* default pos 2; nodrop keeps the original */
     runx("[TCP:flags:PA]-xsplit{nodrop}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "0:2,2:%zu,o0:%zu", HTTP_LEN - 2, HTTP_LEN);
+    snprintf(exp, sizeof(exp), "0:2,2:%llu,o0:%llu", (unsigned long long)(HTTP_LEN - 2), (unsigned long long)HTTP_LEN);
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     /* seqovl: the first part starts earlier with the pattern */
     runx("[TCP:flags:PA]-xsplit{pos=5;seqovl=3;seqovl_pattern=0x41}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "-3:8,5:%zu", HTTP_LEN - 5);
+    snprintf(exp, sizeof(exp), "-3:8,5:%llu", (unsigned long long)(HTTP_LEN - 5));
     CHECK_STR(layout(&out), exp);
     if (out.n == 2)
         CHECK_MEM(out.v[0]->payload, 8, "AAAGET /", 8);
@@ -387,14 +387,14 @@ TEST(xact_split_disorder)
     /* seqovl through a "#" prefix: the length of a blob */
     CHECK_INT(blob_opt("three:0x010203", NULL), 0);
     runx("[TCP:flags:PA]-xsplit{pos=5;seqovl=#three}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "-3:8,5:%zu", HTTP_LEN - 5);
+    snprintf(exp, sizeof(exp), "-3:8,5:%llu", (unsigned long long)(HTTP_LEN - 5));
     CHECK_STR(layout(&out), exp);
     if (out.n == 2)
         CHECK_MEM(out.v[0]->payload, 3, "\0\0\0", 3);
     pktlist_free(&out);
     /* positions at 0 or out of the data do not split */
     runx("[TCP:flags:PA]-xsplit{pos=0,5000}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "o0:%zu", HTTP_LEN);
+    snprintf(exp, sizeof(exp), "o0:%llu", (unsigned long long)HTTP_LEN);
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     /* the parts of a blob instead of the payload */
@@ -407,7 +407,7 @@ TEST(xact_split_disorder)
         ct_flow f;
         memset(&f, 0, sizeof(f));
         runx("[TCP:flags:PA]-xsplit{pos=5}-| \\/", b, n, &v, &f, NULL, &out);
-        snprintf(exp, sizeof(exp), "0:5,5:%zu", HTTP_LEN - 5);
+        snprintf(exp, sizeof(exp), "0:5,5:%llu", (unsigned long long)(HTTP_LEN - 5));
         CHECK_STR(layout(&out), exp);
         pktlist_free(&out);
         v.piece = 2;
@@ -441,22 +441,22 @@ TEST(xact_split_disorder)
 
     /* disorder: from the last part to the first */
     runx("[TCP:flags:PA]-xdisorder{pos=5,host}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "22:%zu,5:17,0:5", HTTP_LEN - 22);
+    snprintf(exp, sizeof(exp), "22:%llu,5:17,0:5", (unsigned long long)(HTTP_LEN - 22));
     CHECK_STR(layout(&out), exp);
     CHECK(covers(&out, 0));
     pktlist_free(&out);
     /* seqovl (a marker) goes into the second part, when before pos[0] */
     runx("[TCP:flags:PA]-xdisorder{pos=5,host;seqovl=2}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "22:%zu,3:19,0:5", HTTP_LEN - 22);
+    snprintf(exp, sizeof(exp), "22:%llu,3:19,0:5", (unsigned long long)(HTTP_LEN - 22));
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     runx("[TCP:flags:PA]-xdisorder{pos=5,host;seqovl=7}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "22:%zu,5:17,0:5", HTTP_LEN - 22);
+    snprintf(exp, sizeof(exp), "22:%llu,5:17,0:5", (unsigned long long)(HTTP_LEN - 22));
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     /* legacy: the same on a whole packet */
     runx("[TCP:flags:PA]-xdisorder{pos=5,host;legacy}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "22:%zu,5:17,0:5", HTTP_LEN - 22);
+    snprintf(exp, sizeof(exp), "22:%llu,5:17,0:5", (unsigned long long)(HTTP_LEN - 22));
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     /* legacy on a later piece: positions inside it, relative to it */
@@ -464,7 +464,7 @@ TEST(xact_split_disorder)
         size_t n2 = mkpkt(b, 0, 0, P | A, SEQ, NULL, 0, (const uint8_t *)http_req + 20, HTTP_LEN - 20);
         v.pieces = 2, v.piece = 2, v.offset = 20;
         runx("[TCP:flags:PA]-xdisorder{pos=5,host;legacy}-| \\/", b, n2, &v, NULL, NULL, &out);
-        snprintf(exp, sizeof(exp), "2:%zu,0:2", HTTP_LEN - 22);
+        snprintf(exp, sizeof(exp), "2:%llu,0:2", (unsigned long long)(HTTP_LEN - 22));
         CHECK_STR(layout(&out), exp);
         pktlist_free(&out);
         v.pieces = v.piece = 0, v.offset = 0;
@@ -486,20 +486,20 @@ TEST(xact_tcpseg_hostfake)
 
     /* tcpseg sends the range and lets the packet go */
     runx("[TCP:flags:PA]-xtcpseg{pos=method+2,host}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "2:21,o0:%zu", HTTP_LEN); /* both ends included */
+    snprintf(exp, sizeof(exp), "2:21,o0:%llu", (unsigned long long)HTTP_LEN); /* both ends included */
     CHECK_STR(layout(&out), exp);
     if (out.n == 2)
         CHECK_MEM(out.v[0]->payload, 21, http_req + 2, 21);
     pktlist_free(&out);
     runx("[TCP:flags:PA]-xtcpseg{pos=0,-1;seqovl=4}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "-4:%zu,o0:%zu", HTTP_LEN + 4, HTTP_LEN);
+    snprintf(exp, sizeof(exp), "-4:%llu,o0:%llu", (unsigned long long)(HTTP_LEN + 4), (unsigned long long)HTTP_LEN);
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
 
     /* hostfakesplit: before the host, fake, host, fake, after */
     rng_global_seed(5);
     runx("[TCP:flags:PA]-xhostfake{ttl=4;host=cdn.org}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "0:22,22:11,22:11,22:11,33:%zu", HTTP_LEN - 33);
+    snprintf(exp, sizeof(exp), "0:22,22:11,22:11,22:11,33:%llu", (unsigned long long)(HTTP_LEN - 33));
     CHECK_STR(layout(&out), exp);
     if (out.n == 5) {
         CHECK_INT(out.v[0]->ttl, 64);
@@ -517,7 +517,7 @@ TEST(xact_tcpseg_hostfake)
     /* midhost, no fakes, disorder after */
     runx("[TCP:flags:PA]-xhostfake{midhost=midsld;nofake1;nofake2;disorder_after=-3}-| \\/", b, n, &v, NULL, NULL,
          &out);
-    snprintf(exp, sizeof(exp), "0:22,22:3,25:8,%zu:3,33:%zu", HTTP_LEN - 3, HTTP_LEN - 36);
+    snprintf(exp, sizeof(exp), "0:22,22:3,25:8,%llu:3,33:%llu", (unsigned long long)(HTTP_LEN - 3), (unsigned long long)(HTTP_LEN - 36));
     CHECK_STR(layout(&out), exp);
     CHECK(covers(&out, 0));
     pktlist_free(&out);
@@ -544,7 +544,7 @@ TEST(xact_faked)
     size_t r = HTTP_LEN - 10;
 
     runx("[TCP:flags:PA]-xfakedsplit{pos=10;ttl=2;pattern=0x5a}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "0:10,0:10,0:10,10:%zu,10:%zu,10:%zu", r, r, r);
+    snprintf(exp, sizeof(exp), "0:10,0:10,0:10,10:%llu,10:%llu,10:%llu", (unsigned long long)r, (unsigned long long)r, (unsigned long long)r);
     CHECK_STR(layout(&out), exp);
     if (out.n == 6) {
         static const int fake[] = {1, 0, 1, 1, 0, 1};
@@ -558,11 +558,11 @@ TEST(xact_faked)
     pktlist_free(&out);
     runx("[TCP:flags:PA]-xfakedsplit{pos=10;ttl=2;nofake1;nofake2;nofake3;nofake4;seqovl=2}-| \\/", b, n, &v, NULL,
          NULL, &out);
-    snprintf(exp, sizeof(exp), "-2:12,10:%zu", r);
+    snprintf(exp, sizeof(exp), "-2:12,10:%llu", (unsigned long long)r);
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     runx("[TCP:flags:PA]-xfakeddisorder{pos=10;ttl=2}-| \\/", b, n, &v, NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "10:%zu,10:%zu,10:%zu,0:10,0:10,0:10", r, r, r);
+    snprintf(exp, sizeof(exp), "10:%llu,10:%llu,10:%llu,0:10,0:10,0:10", (unsigned long long)r, (unsigned long long)r, (unsigned long long)r);
     CHECK_STR(layout(&out), exp);
     if (out.n == 6) {
         static const int fake[] = {1, 0, 1, 1, 0, 1};
@@ -576,7 +576,7 @@ TEST(xact_faked)
     /* seqovl of fakeddisorder: a marker before pos, into the second part */
     runx("[TCP:flags:PA]-xfakeddisorder{pos=10;seqovl=4;nofake1;nofake2;nofake3;nofake4;nodrop}-| \\/", b, n, &v,
          NULL, NULL, &out);
-    snprintf(exp, sizeof(exp), "6:%zu,0:10,o0:%zu", r + 4, HTTP_LEN);
+    snprintf(exp, sizeof(exp), "6:%llu,0:10,o0:%llu", (unsigned long long)(r + 4), (unsigned long long)HTTP_LEN);
     CHECK_STR(layout(&out), exp);
     pktlist_free(&out);
     /* pos 0: nothing */
@@ -1160,7 +1160,7 @@ static const char *events(void)
     size_t k = 0;
     buf[0] = 0;
     for (int i = 0; i < xl.n; i++)
-        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s%zu", i ? "," : "", xl.ev[i], xl.len[i]);
+        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s%llu", i ? "," : "", xl.ev[i], (unsigned long long)xl.len[i]);
     return buf;
 }
 
@@ -1195,24 +1195,24 @@ TEST(xact_engine)
     char exp[200];
     /* no view without --ext's hooks: payload=all */
     eng_run("[TCP:flags:PA]-xfake{blob=fake_default_http;payload=all}-| \\/", b, n);
-    snprintf(exp, sizeof(exp), "I%zu,V%zu", 40 + fl, n);
+    snprintf(exp, sizeof(exp), "I%llu,V%llu", (unsigned long long)(40 + fl), (unsigned long long)n);
     CHECK_STR(events(), exp);
     /* the original dropped, the parts injected in order */
     eng_run("[TCP:flags:PA]-xdisorder{pos=5;payload=all}-| \\/", b, n);
-    snprintf(exp, sizeof(exp), "D0,I%zu,I45", n - 5);
+    snprintf(exp, sizeof(exp), "D0,I%llu,I45", (unsigned long long)(n - 5));
     CHECK_STR(events(), exp);
     /* the original rides on the verdict between the packets made */
     eng_run("[TCP:flags:PA]-xfake{blob=fake_default_http;payload=all}(xtcpseg{pos=0,4;payload=all},)-| \\/", b, n);
-    snprintf(exp, sizeof(exp), "I%zu,I45,V%zu", 40 + fl, n);
+    snprintf(exp, sizeof(exp), "I%llu,I45,V%llu", (unsigned long long)(40 + fl), (unsigned long long)n);
     CHECK_STR(events(), exp);
     /* a mark goes through inject_x */
     eng_run("[TCP:flags:PA]-xfake{blob=fake_default_http;payload=all;fwmark=7}-| \\/", b, n);
-    snprintf(exp, sizeof(exp), "X%zu,V%zu", 40 + fl, n);
+    snprintf(exp, sizeof(exp), "X%llu,V%llu", (unsigned long long)(40 + fl), (unsigned long long)n);
     CHECK_STR(events(), exp);
     CHECK_INT(xl.mark[0], 7);
     /* a changed original: the verdict carries the new bytes */
     eng_run("[TCP:flags:PA]-xmod{ttl=5}-| \\/", b, n);
-    snprintf(exp, sizeof(exp), "V%zu", n);
+    snprintf(exp, sizeof(exp), "V%llu", (unsigned long long)n);
     CHECK_STR(events(), exp);
 }
 

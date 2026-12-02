@@ -47,8 +47,9 @@ extern const char *t_current;
         t_checks++;                                                                       \
         if (_al != _bl || memcmp((a), (b), _al) != 0) {                                   \
             t_failures++;                                                                 \
-            fprintf(stderr, "  FAIL %s:%d [%s]: %s (%zu bytes) != %s (%zu bytes)\n",       \
-                    __FILE__, __LINE__, t_current, #a, _al, #b, _bl);                     \
+            fprintf(stderr, "  FAIL %s:%d [%s]: %s (%llu bytes) != %s (%llu bytes)\n",       \
+                    __FILE__, __LINE__, t_current, #a, (unsigned long long)_al, #b,          \
+                    (unsigned long long)_bl);                                             \
             t_dump("got", (const unsigned char *)(a), _al);                               \
             t_dump("exp", (const unsigned char *)(b), _bl);                               \
         }                                                                                 \

@@ -228,8 +228,8 @@ static void apply_pkt(apply_ctx *ac, strategy *st, gpkt *p, strat_dir dir, int r
     if (fired)
         ac->n_changed++;
     if (ac->verbose)
-        fprintf(stderr, "#%llu %s %s -> %zu packet(s)%s\n", (unsigned long long)ac->n_in, what, ac->line->data,
-                out.n, fired ? "" : " (no tree fired)");
+        fprintf(stderr, "#%llu %s %s -> %llu packet(s)%s\n", (unsigned long long)ac->n_in, what, ac->line->data,
+                (unsigned long long)out.n, fired ? "" : " (no tree fired)");
     for (size_t i = 0; i < out.n; i++) {
         size_t len;
         uint8_t *b = pkt_bytes(out.v[i], &len);

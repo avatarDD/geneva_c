@@ -209,8 +209,8 @@ int ext_activate(const args_t *a, const char *cmd)
                 /* without conntrack there are no flows, and --hostlist-auto
                  * counts its failures on flows: it would be silently dead
                  * (zapret2 v1.0.8 refuses to start the same way) */
-                fprintf(stderr, "geneva %s: profile %zu: --hostlist-auto needs conntrack, take off --ext-ctrack-disable\n",
-                        cmd, i + 1);
+                fprintf(stderr, "geneva %s: profile %llu: --hostlist-auto needs conntrack, take off --ext-ctrack-disable\n",
+                        cmd, (unsigned long long)(i + 1));
                 ext_deactivate();
                 return -1;
             }
@@ -361,11 +361,13 @@ static void log_prof(const char *what, int i, const ct_flow *f)
 }
 
 /* zapret2's ctrack->hostname: the host name the L7 found (it goes into
- * the ipcache for the server's address) or, for the client's packet before
- * the flow's first search, the one the ipcache has for the server. A name
- * that changes mid-flow (a CONNECT proxy, HTTP coalescing) starts over:
- * the checks of the old name are not the new one's (zapret2 v1.0.8 forces
- * rediscovery for the same reason). */
+ * the ipcache for the server's address) or, for the client's packet, the
+ * one the ipcache has for the server — whenever the flow has none yet,
+ * not only before its first search: a name the cache answers later makes
+ * pick() look the profile up again. A name that changes mid-flow (a
+ * CONNECT proxy, HTTP coalescing) starts over: the checks of the old
+ * name are not the new one's (zapret2 v1.0.8 forces rediscovery for the
+ * same reason). */
 static void flow_host(ct_flow *f, int reverse, const char *host, uint64_t now)
 {
     char hb[XL7_HOST_MAX];
@@ -391,7 +393,7 @@ static void flow_host(ct_flow *f, int reverse, const char *host, uint64_t now)
             xipc_put_host(f->ver, f->srv, hb, f->chost_ip, now);
             LOGD("ipcache", "flow %u->%u: the host name changed, now %s", f->cport, f->sport, hb);
         }
-    } else if (!host && !f->chost && !f->xprof_done && !reverse &&
+    } else if (!host && !f->chost && !reverse &&
                xipc_get_host(f->ver, f->srv, hb, sizeof(hb), &ip)) {
         f->chost = xstrdup(hb);
         f->chost_ip = (uint8_t)ip;
@@ -471,7 +473,9 @@ static int pick(const gpkt *p, ct_flow *f, strat_dir dir, int reverse, int l7, c
     }
     flow_host(f, reverse, host, now);
     new_l7 = f->xprof_l7 == L7_UNKNOWN && l7 != L7_UNKNOWN;
-    new_host = f->chost_disc && !f->xprof_host;
+    /* a name is a name, found by the L7 or taken from the cache: the
+     * search that did not use one runs again when the flow gets one */
+    new_host = f->chost && !f->xprof_host;
     if (!f->xprof_done || new_l7 || new_host) {
         match_of(&m, p, f, dir, l7, f->chost, mark, ssid, hb, sizeof(hb));
         i = xprof_find(&g_prof, &m, 0);
@@ -483,7 +487,7 @@ static int pick(const gpkt *p, ct_flow *f, strat_dir dir, int reverse, int l7, c
             f->ah_check = 0; /* dp_changed: the watch state is the old profile's */
         f->xprof = (int16_t)i;
         f->xprof_l7 = (uint8_t)l7;
-        f->xprof_host = f->chost_disc;
+        f->xprof_host = f->chost != NULL;
         f->xcheck = 0;
         if (f->xprof_done < 255)
             f->xprof_done++;
@@ -949,7 +953,8 @@ static void flow_healthy(eng_worker *w, const xpkt_ctx *c, const strategy *st, c
         return;
     }
     if (g_prof.n) {
-        if (!f->xprof_done || !f->l7proto || f->xprof_l7 != f->l7proto || f->xprof_host != f->chost_disc ||
+        if (!f->xprof_done || !f->l7proto || f->xprof_l7 != f->l7proto ||
+            (f->chost != NULL) != (f->xprof_host != 0) ||
             (host_l7(f->l7proto) && !f->chost_disc))
             return;
         if (f->xprof >= 0 && g_prof.v[f->xprof]->ahl)

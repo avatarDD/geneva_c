@@ -1231,7 +1231,7 @@ void bc_print(const bc_run *b, int ndomains, FILE *out)
         qsort(h, nh, sizeof(*h), by_coverage);
     fprintf(out, "\n* COVERAGE\n");
     for (size_t i = 0; i < nh; i++) {
-        fprintf(out, "%zu/%d : %s\n", h[i].count, ndomains, h[i].key);
+        fprintf(out, "%llu/%d : %s\n", (unsigned long long)h[i].count, ndomains, h[i].key);
         if (h[i].gen)
             fprintf(out, "  geneva: %s\n", h[i].gen);
     }
