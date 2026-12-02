@@ -921,7 +921,7 @@ TEST(ah_ipcache_late_name)
                        /* the DNS itself needs a profile to be parsed into the cache */
                        "--new", "-s", "\\/", "--filter-udp", "53", "--ext-ipcache-hostname", NULL};
     uint8_t a[512], b[600];
-    size_t an, n;
+    size_t an;
     xoffline *x = NULL;
     strategy *cmd, *st;
     sbuf e;
@@ -947,7 +947,7 @@ TEST(ah_ipcache_late_name)
     CHECK(st == NULL);
     /* the flow settles, then the cache learns the name: the query first,
      * so the DNS flow's server is 8.8.8.8:53 and the catcher profile takes it */
-    go(x, cmd, b, mk_udp(b, cli, dns, 5355, 53, "", 0), DIR_OUT, 1500);
+    go(x, cmd, b, mk_udp(b, cli, dns, 5355, 53, (const uint8_t *)"", 0), DIR_OUT, 1500);
     go(x, cmd, b, mk_udp(b, dns, cli, 53, 5355, a, an), DIR_IN, 1501);
     /* the same SYN again: the cached name runs the search, the list passes */
     st = go(x, cmd, b, to_srv(b, mk(b, 43004, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 2000);
@@ -971,7 +971,7 @@ TEST(ah_ipcache_late_switch)
                        /* the DNS itself needs a profile to be parsed into the cache */
                        "--new", "-s", "\\/", "--filter-udp", "53", "--ext-ipcache-hostname", NULL};
     uint8_t a[512], b[600];
-    size_t an, n;
+    size_t an;
     xoffline *x = NULL;
     strategy *cmd, *st;
     sbuf e;
@@ -998,7 +998,7 @@ TEST(ah_ipcache_late_switch)
     CHECK(st != cmd);
     /* the cache learns the name: the query first, so the DNS flow's
      * server is 8.8.8.8:53 and the catcher profile takes the answer */
-    go(x, cmd, b, mk_udp(b, cli, dns, 5356, 53, "", 0), DIR_OUT, 1500);
+    go(x, cmd, b, mk_udp(b, cli, dns, 5356, 53, (const uint8_t *)"", 0), DIR_OUT, 1500);
     go(x, cmd, b, mk_udp(b, dns, cli, 53, 5356, a, an), DIR_IN, 1501);
     /* the same SYN comes again: the name picks the list profile */
     st = go(x, cmd, b, to_srv(b, mk(b, 43005, 0, 0x02, 1000, 0, ""), A2, 0), DIR_OUT, 2000);
