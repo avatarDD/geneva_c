@@ -232,7 +232,7 @@ static int write_seeds(const xfuzz_target *const *ts, size_t nt, const char *dir
                 return EXIT_IO;
             }
         }
-        printf("%s: %zu seeds\n", sub, s.count);
+        printf("%s: %llu seeds\n", sub, (unsigned long long)s.count);
         free(sub);
         seeds_free(&s);
     }
@@ -393,8 +393,8 @@ int xcmd_selftest(int argc, char **argv)
                     printf(" on input %llu", (unsigned long long)r.input);
                 if (r.file)
                     printf(", saved to %s", r.file);
-                printf("\n    again: geneva selftest --ext --target %s --seed %llu --fuzz %llu --max-len %zu",
-                       ts[k]->name, (unsigned long long)o.seed, (unsigned long long)o.n, o.max_len);
+                printf("\n    again: geneva selftest --ext --target %s --seed %llu --fuzz %llu --max-len %llu",
+                       ts[k]->name, (unsigned long long)o.seed, (unsigned long long)o.n, (unsigned long long)o.max_len);
             }
             printf("\n");
             fflush(stdout);
@@ -408,9 +408,9 @@ int xcmd_selftest(int argc, char **argv)
         printf("%s\n", js.data);
     } else {
         if (failed)
-            printf("geneva selftest: %d of %zu targets failed\n", failed, nt);
+            printf("geneva selftest: %d of %llu targets failed\n", failed, (unsigned long long)nt);
         else
-            printf("geneva selftest: %zu targets ok\n", nt);
+            printf("geneva selftest: %llu targets ok\n", (unsigned long long)nt);
     }
     sb_free(&js);
     rc = failed ? EXIT_FAIL : EXIT_OK;

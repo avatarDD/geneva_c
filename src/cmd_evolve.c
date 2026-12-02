@@ -376,7 +376,7 @@ int cmd_evolve(int argc, char **argv)
             double sum = 0;
             for (size_t k = 0; k < best[i]->n; k++)
                 sum += best[i]->fits[k];
-            printf("%g\t%zu\t%s\n", sum / (double)best[i]->n, best[i]->n, best[i]->str);
+            printf("%g\t%llu\t%s\n", sum / (double)best[i]->n, (unsigned long long)best[i]->n, best[i]->str);
         }
         fflush(stdout);
         if (ev_enabled()) {
@@ -654,9 +654,9 @@ int cmd_db(int argc, char **argv)
             fprintf(stderr, "geneva db: import needs files\n");
             rc = EXIT_USAGE;
         }
-        fprintf(stderr, "imported %zu record(s)%s", added, bad ? "" : "\n");
+        fprintf(stderr, "imported %llu record(s)%s", (unsigned long long)added, bad ? "" : "\n");
         if (bad)
-            fprintf(stderr, ", skipped %zu bad line(s)\n", bad);
+            fprintf(stderr, ", skipped %llu bad line(s)\n", (unsigned long long)bad);
     } else if (!strcmp(cmd, "prune")) {
         int64_t min_runs, days;
         long n;
@@ -669,7 +669,7 @@ int cmd_db(int argc, char **argv)
         if (n < 0)
             rc = EXIT_IO;
         else
-            fprintf(stderr, "removed %ld record(s), %zu left\n", n, sdb_count(db));
+            fprintf(stderr, "removed %ld record(s), %llu left\n", n, (unsigned long long)sdb_count(db));
     } else if (!strcmp(cmd, "compact")) {
         if (sdb_compact(db) < 0)
             rc = EXIT_IO;

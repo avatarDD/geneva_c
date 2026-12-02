@@ -305,7 +305,7 @@ const char *xa_arg(xrun *r, const char *key, size_t *len)
             return NULL;
         }
         if (v[0] == '#') {
-            snprintf(dst, 256, "%zu", n);
+            snprintf(dst, 256, "%llu", (unsigned long long)n);
             if (len)
                 *len = strlen(dst);
             return dst;

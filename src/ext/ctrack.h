@@ -84,7 +84,7 @@ struct ct_flow {
     void *xseq;
     /* its profile (src/ext/profile.c): the index, -1 for none; looked for
      * xprof_done times (0: not yet), the last time with the L7 protocol
-     * xprof_l7 and (xprof_host) the host name */
+     * xprof_l7 and (xprof_host) a host name, the L7's or the cache's */
     int16_t xprof;
     uint8_t xprof_done, xprof_l7, xprof_host;
     /* zapret2's ctrack->hostname (src/ext/ext.c, autolist.c): the host name

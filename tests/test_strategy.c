@@ -272,14 +272,14 @@ static void check_run(const char *strat, const char *pkt, const char *const *exp
     while (exp[n])
         n++;
     if (out.n != n)
-        fprintf(stderr, "  %s: %zu packets, expected %zu\n", strat, out.n, n);
+        fprintf(stderr, "  %s: %llu packets, expected %llu\n", strat, (unsigned long long)out.n, (unsigned long long)n);
     CHECK_INT(out.n, n);
     for (size_t i = 0; i < out.n && i < n; i++) {
         uint8_t e[2048];
         size_t el = golden_bytes(exp[i], e, sizeof(e)), len;
         uint8_t *b = pkt_bytes(out.v[i], &len);
         if (len != el || memcmp(b, e, el))
-            fprintf(stderr, "  %s: packet %zu differs from %s\n", strat, i, exp[i]);
+            fprintf(stderr, "  %s: packet %llu differs from %s\n", strat, (unsigned long long)i, exp[i]);
         CHECK_MEM(b, len, e, el);
         free(b);
     }
