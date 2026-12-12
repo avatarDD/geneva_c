@@ -1324,7 +1324,10 @@ int engine_run(engine_opts *o)
             rc = EXIT_FAIL;
             goto out;
         }
-        LOGI("engine", "%u workers on queues %u-%u", e.nw, o->fw.queue, o->fw.queue + e.nw - 1);
+        if (e.be->queues)
+            LOGI("engine", "%u workers on queues %u-%u", e.nw, o->fw.queue, o->fw.queue + e.nw - 1);
+        else
+            LOGI("engine", "%u workers, packets sharded by flow", e.nw);
     }
     if (o->on_ready) {
         o->on_ready(o->ready_ctx, 0);

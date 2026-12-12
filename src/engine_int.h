@@ -100,6 +100,10 @@ typedef struct backend {
      * also puts fw.healthy_mark into its connection's mark, and the rules
      * stop queueing the connection. NULL: the backend cannot. */
     void (*healthy)(eng_worker *w, const void *pctx);
+    /* --ext-workers: 1 when every worker gets its own kernel queue
+     * (nfqueue); 0 when the workers share one handle and packets are
+     * sharded by flow (WinDivert). */
+    int queues;
 } backend;
 
 /* A packet waiting for its sleep to end. */

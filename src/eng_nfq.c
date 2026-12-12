@@ -292,6 +292,7 @@ const backend nfq_backend = {
     nfq_be_worker_fd,
     read_batch,
     nfq_be_healthy,
+    1, /* queues: one NFQUEUE per worker */
 };
 
 #endif
