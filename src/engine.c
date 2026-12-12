@@ -290,6 +290,54 @@ static void slot_capture(eng_slot *sl, const gpkt *p)
         sl->cap[sl->ncap++] = c;
 }
 
+/* ---- --ext-workers sharding ----------------------------------------------- */
+
+/* FNV-1a over the bytes, like the flow table's key hash. */
+static uint32_t shard_hash(const uint8_t *b, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+/* One endpoint of the connection: its address (4 or 16 bytes) and port. */
+static uint32_t shard_endpoint(const uint8_t *addr, size_t alen, uint16_t port)
+{
+    uint8_t b[18];
+    memcpy(b, addr, alen);
+    b[alen] = (uint8_t)(port >> 8);
+    b[alen + 1] = (uint8_t)port;
+    return shard_hash(b, alen + 2);
+}
+
+unsigned engine_shard(const uint8_t *data, size_t len, unsigned n)
+{
+    gpkt *p;
+    size_t alen;
+    uint32_t a, b;
+
+    if (n <= 1)
+        return 0;
+    p = pkt_parse(data, len);
+    if (!p)
+        return 0;
+    /* XOR of the two endpoints: swapping them (the other direction of the
+     * same connection) changes nothing, so both directions land on the same
+     * worker. */
+    alen = p->ipver == 6 ? 16 : 4;
+    if (p->l4 == LAYER_TCP || p->l4 == LAYER_UDP) {
+        a = shard_endpoint(p->src, alen, p->sport);
+        b = shard_endpoint(p->dst, alen, p->dport);
+    } else {
+        /* ICMP, a fragment without ports, anything else: addresses only */
+        a = shard_endpoint(p->src, alen, 0);
+        b = shard_endpoint(p->dst, alen, 0);
+    }
+    pkt_free(p);
+    return (unsigned)((a ^ b) % n);
+}
+
 static void packet(eng_worker *w, strategy *st, eng_slot *sl, gpkt *p, strat_dir dir, const uint8_t *data,
                    size_t len, const void *pctx);
 

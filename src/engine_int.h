@@ -261,6 +261,13 @@ void engine_replay(eng_worker *w, strategy *st, const uint8_t *data, size_t len,
  * dir is DIR_OUT, DIR_IN, or -1 to decide by the ports. */
 void engine_packet(eng_worker *w, const uint8_t *data, size_t len, int dir, const void *pctx);
 
+/* --ext-workers: the worker index a packet belongs to (X10a). Symmetric over
+ * the 4-tuple: both directions of one connection get the same index, so the
+ * reply of a flow reaches the worker holding its state. The backends without
+ * queues (WinDivert) shard packets with it themselves; n <= 1 gives 0, and so
+ * does a packet that does not parse. */
+unsigned engine_shard(const uint8_t *data, size_t len, unsigned n);
+
 /* Packet backends. */
 extern const backend nfq_backend;       /* Linux */
 extern const backend windivert_backend; /* Windows */

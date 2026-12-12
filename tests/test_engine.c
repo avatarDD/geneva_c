@@ -152,6 +152,138 @@ static void test_worker_path(void)
     teardown(&e);
 }
 
+/* ---- engine_shard: the worker a packet belongs to (X10a) ------------------- */
+
+static void put16(uint8_t *d, uint16_t v)
+{
+    d[0] = (uint8_t)(v >> 8);
+    d[1] = (uint8_t)v;
+}
+
+/* IPv4 TCP, 40 bytes: src -> dst, sport -> dport, SYN. */
+static size_t mk_v4_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport)
+{
+    memset(out, 0, 40);
+    out[0] = 0x45;
+    put16(out + 2, 40);      /* total length */
+    put16(out + 6, 0x4000);  /* DF */
+    out[8] = 64;
+    out[9] = 6;              /* TCP */
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 20, sport);
+    put16(out + 22, dport);
+    out[32] = 0x50;          /* data offset 5 */
+    out[33] = 0x02;          /* SYN */
+    return 40;
+}
+
+/* IPv6 TCP, 60 bytes. */
+static size_t mk_v6_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport)
+{
+    memset(out, 0, 60);
+    out[0] = 0x60;
+    put16(out + 4, 20);      /* payload length */
+    out[6] = 6;              /* next header: TCP */
+    out[7] = 64;
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    put16(out + 40, sport);
+    put16(out + 42, dport);
+    out[52] = 0x50;
+    out[53] = 0x02;
+    return 60;
+}
+
+/* IPv4 ICMP, 28 bytes: no ports (the address-only fallback). */
+static size_t mk_v4_icmp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    out[8] = 64;
+    out[9] = 1;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    out[20] = 8;             /* echo request */
+    return 28;
+}
+
+/* IPv4 fragment with a nonzero offset: the payload holds no ports. */
+static size_t mk_v4_frag(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    put16(out + 6, 0x2000 | 185); /* MF, offset 23 */
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 28;
+}
+
+static void test_shard(void)
+{
+    uint8_t a4[4] = { 10, 0, 0, 1 }, b4[4] = { 10, 0, 0, 2 };
+    uint8_t a6[16], b6[16];
+    uint8_t fwd[64], rev[64];
+    int distinct[8];
+    size_t nf, nr;
+    unsigned s;
+    int ndist;
+
+    t_current = "engine shard: v4 and v6, both directions";
+    memset(a6, 0, sizeof(a6));
+    a6[15] = 1;
+    memset(b6, 0, sizeof(b6));
+    b6[15] = 2;
+
+    nf = mk_v4_tcp(fwd, a4, b4, 40000, 80);
+    nr = mk_v4_tcp(rev, b4, a4, 80, 40000);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s); /* the reply: the same shard */
+    CHECK_INT(engine_shard(fwd, nf, 1), 0);      /* one worker: always 0 */
+
+    nf = mk_v6_tcp(fwd, a6, b6, 40000, 80);
+    nr = mk_v6_tcp(rev, b6, a6, 80, 40000);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    t_current = "engine shard: ICMP and fragments, addresses only";
+    nf = mk_v4_icmp(fwd, a4, b4);
+    nr = mk_v4_icmp(rev, b4, a4);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    nf = mk_v4_frag(fwd, a4, b4);
+    nr = mk_v4_frag(rev, b4, a4);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    t_current = "engine shard: unparseable packets, spread over workers";
+    CHECK_INT(engine_shard((const uint8_t *)"\x45\x00", 2, 8), 0); /* too short */
+    CHECK_INT(engine_shard(fwd, 0, 8), 0);                         /* empty */
+    CHECK_INT(engine_shard((const uint8_t *)"\x50\x00\x00", 3, 8), 0); /* not IP */
+
+    memset(distinct, 0, sizeof(distinct));
+    ndist = 0;
+    for (uint16_t port = 40000; port < 40032; port++) {
+        nf = mk_v4_tcp(fwd, a4, b4, port, 80);
+        s = engine_shard(fwd, nf, 8);
+        CHECK(s < 8);
+        if (!distinct[s]) {
+            distinct[s] = 1;
+            ndist++;
+        }
+    }
+    CHECK(ndist >= 2); /* a real hash spreads the connections */
+}
+
 /* ---- --ext-workers: engine_run with worker threads ------------------------ */
 
 #ifndef _WIN32
@@ -384,6 +516,7 @@ static void test_hooks(void)
 void suite_engine(void)
 {
     test_worker_path();
+    test_shard();
 #ifndef _WIN32
     test_threads("engine workers: threads", NULL, 1);
 #  if GENEVA_EXT
