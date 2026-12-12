@@ -260,6 +260,8 @@ static void test_shard(void)
     CHECK(s < 8);
     CHECK_INT(engine_shard(rev, nr, 8), (int)s);
 
+    /* A continuation fragment carries no L4 ports, so such fragments hash
+     * by address only, like the kernel's RSS: both directions still meet. */
     nf = mk_v4_frag(fwd, a4, b4);
     nr = mk_v4_frag(rev, b4, a4);
     s = engine_shard(fwd, nf, 8);
@@ -282,7 +284,7 @@ static void test_shard(void)
             ndist++;
         }
     }
-    CHECK(ndist >= 2); /* a real hash spreads the connections */
+    CHECK(ndist == 8); /* the 32 ports land on every shard: the hash is well mixed */
 }
 
 /* ---- --ext-workers: engine_run with worker threads ------------------------ */
