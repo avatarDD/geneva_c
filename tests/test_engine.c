@@ -289,17 +289,17 @@ static void test_shard(void)
 
 /* ---- --ext-workers: engine_run with worker threads ------------------------ */
 
-#ifndef _WIN32
-#  include <unistd.h>
-#  if GENEVA_EXT
-#    include "ext/ext.h"
-#  endif
+#if GENEVA_EXT
+#include "ext/ext.h"
+#endif
 
-#  define TW_N 4      /* workers */
-#  define TW_PKTS 400 /* packets per worker */
+#define TW_N 4      /* workers */
+#define TW_PKTS 400 /* packets per worker */
 
-/* each worker's pipe: one byte is one packet */
-static int tw_pipe[TW_N][2];
+/* each worker's wake pair: one datagram carries the worker's packet count.
+ * Per-packet datagrams would overflow the loopback UDP queue (the default
+ * rmem, ~212 KiB, holds ~221 of them) and drop the tail silently. */
+static sock_t tw_rx[TW_N], tw_tx[TW_N];
 static int tw_acc[TW_N], tw_inj[TW_N], tw_wrong[TW_N]; /* written by worker i only */
 static volatile int tw_done, tw_stop;
 
@@ -327,16 +327,36 @@ static int tw_inject(eng_worker *w, const void *pctx, const uint8_t *data, size_
     return 0;
 }
 
-static sock_t tw_fd(eng_worker *w) { return tw_pipe[w->id][0]; }
+/* one bound loopback UDP pair per worker, like the WinDivert backend's */
+static int tw_wake_open(sock_t *rx, sock_t *tx)
+{
+    struct sockaddr_in a;
+    socklen_t alen = sizeof(a);
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    *rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    *tx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (*rx == SOCK_INVALID || *tx == SOCK_INVALID ||
+        bind(*rx, (struct sockaddr *)&a, sizeof(a)) != 0 ||
+        getsockname(*rx, (struct sockaddr *)&a, &alen) != 0 ||
+        connect(*tx, (struct sockaddr *)&a, sizeof(a)) != 0)
+        return -1;
+    plat_sock_nonblock(*rx, 1);
+    plat_sock_nonblock(*tx, 1);
+    return 0;
+}
+
+static sock_t tw_fd(eng_worker *w) { return tw_rx[w->id]; }
 
 static int tw_worker_ready(eng_worker *w)
 {
-    uint8_t b[64];
-    ssize_t n = read(tw_pipe[w->id][0], b, sizeof(b));
-    uint32_t id = w->id;
-    for (ssize_t i = 0; i < n; i++)
-        engine_packet(w, pkt_buf, pkt_len, DIR_OUT, &id);
-    return n < 0 ? -1 : 0;
+    /* the datagram is a count: run that many packets, then idle on poll */
+    uint32_t n = 0, id = w->id;
+    while (recv(tw_rx[w->id], (char *)&n, sizeof(n), 0) == (int)sizeof(n))
+        for (uint32_t k = 0; k < n; k++)
+            engine_packet(w, pkt_buf, pkt_len, DIR_OUT, &id);
+    return 0;
 }
 
 static const backend tw_backend = {
@@ -345,26 +365,25 @@ static const backend tw_backend = {
     0,
 };
 
-#  define TW_STRATEGY "[TCP:flags:PA]-duplicate(tamper{TCP:seq:corrupt},sleep{5})-| \\/"
+#define TW_STRATEGY "[TCP:flags:PA]-duplicate(tamper{TCP:seq:corrupt},sleep{5})-| \\/"
 
 /* ext: the --ext command line (NULL: without), with_inj: whether the
  * packets get the strategy */
 static void test_threads(const char *name, const char **ext, int with_inj)
 {
     engine_opts o;
-    uint8_t ones[TW_PKTS];
     int acc = 0, inj = 0, wrong = 0, busy = 0;
 
     t_current = name;
     load_base();
-    memset(ones, 1, sizeof(ones));
     memset(tw_acc, 0, sizeof(tw_acc));
     memset(tw_inj, 0, sizeof(tw_inj));
     memset(tw_wrong, 0, sizeof(tw_wrong));
     tw_done = tw_stop = 0;
     for (int i = 0; i < TW_N; i++) {
-        CHECK_INT(pipe(tw_pipe[i]), 0);
-        CHECK(write(tw_pipe[i][1], ones, sizeof(ones)) == (ssize_t)sizeof(ones));
+        uint32_t n = TW_PKTS;
+        CHECK_INT(tw_wake_open(&tw_rx[i], &tw_tx[i]), 0);
+        CHECK(send(tw_tx[i], (char *)&n, sizeof(n), 0) > 0);
     }
     engine_opts_default(&o);
     o.apply_fw = 0;
@@ -375,7 +394,7 @@ static void test_threads(const char *name, const char **ext, int with_inj)
     o.backend = &tw_backend;
     /* the delayed copies go out from the workers' own timers */
     o.strategy = TW_STRATEGY;
-#  if GENEVA_EXT
+#if GENEVA_EXT
     if (ext) {
         static const optdef defs[] = {{"strategy", 's', 1, "S", ""}, EXT_OPT, EXT_PROFILE_OPTS,
                                       {NULL, 0, 0, NULL, NULL}};
@@ -390,24 +409,23 @@ static void test_threads(const char *name, const char **ext, int with_inj)
         o.ext = ext_engine_hooks();
         o.strategy = "\\/";
     }
-#  endif
+#endif
     CHECK_INT(engine_run(&o), 0);
-#  if GENEVA_EXT
+#if GENEVA_EXT
     if (ext)
         ext_deactivate();
-#  endif
+#endif
     for (int i = 0; i < TW_N; i++) {
         acc += tw_acc[i], inj += tw_inj[i], wrong += tw_wrong[i];
         busy += tw_acc[i] == TW_PKTS;
-        close(tw_pipe[i][0]);
-        close(tw_pipe[i][1]);
+        plat_sock_close(tw_rx[i]);
+        plat_sock_close(tw_tx[i]);
     }
     CHECK_INT(acc, TW_N * TW_PKTS);
     CHECK_INT(busy, TW_N); /* every worker its own packets, */
     CHECK_INT(wrong, 0);   /* answered through itself */
     CHECK_INT(inj, with_inj ? TW_N * TW_PKTS : 0);
 }
-#endif
 
 /* ---- extension hooks ----------------------------------------------------- */
 
@@ -521,9 +539,8 @@ void suite_engine(void)
 {
     test_worker_path();
     test_shard();
-#ifndef _WIN32
     test_threads("engine workers: threads", NULL, 1);
-#  if GENEVA_EXT
+#if GENEVA_EXT
     {
         /* the hooks share the lists (a read lock); profile 2 has its own
          * strategy (each worker a copy of it), */
@@ -531,7 +548,7 @@ void suite_engine(void)
         /* the autolist takes them one by one (the write lock); the host is
          * not in it: no strategy */
         char f[96];
-        snprintf(f, sizeof(f), "geneva-test-tw-%d.txt", (int)getpid());
+        snprintf(f, sizeof(f), "geneva-test-tw-%d.txt", plat_getpid());
         remove(f);
         {
             const char *v2[] = {"--ext", "--filter-tcp", "443", "--new", "--filter-tcp", "80", "--hostlist-auto", f,
@@ -541,7 +558,6 @@ void suite_engine(void)
         }
         remove(f);
     }
-#  endif
 #endif
     test_hooks();
 }

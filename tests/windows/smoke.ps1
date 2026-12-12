@@ -435,6 +435,32 @@ Check ((Eval @("--probe", "exec", "--timeout", "15", "--cmd",
     'curl.exe -s -o NUL --max-time 5 --local-port {lports} http://example.com/',
     '-s', '[TCP:flags:S]-drop-|[TCP:flags:SEC]-drop-| \/')) -eq 1) "eval: exec probe goes through the engine"
 Check ((Fetch) -match '^[23]') "HTTP works after the evaluator is gone"
+$script:Events = $null
+
+# ---- X10a: --ext-workers 4 through one WinDivert handle ----
+# The workers share the handle: the engine shards every packet by flow onto
+# a worker's queue, the traffic still works (the log says how many workers).
+$EvW = Join-Path $Work "workers.jsonl"; $LogW = Join-Path $Work "workers.log"
+$p = Start-Engine @("--ext", "--ext-workers", "4", "-s", "`"$strategy`"", "-p", "80", "-c", $Ctl) $EvW $LogW
+try {
+    Check (Wait-Event "ready" 20) "workers: engine is ready"
+    $st = Ctl @("status")
+    Check ($st.ok -and $st.backend -eq "windivert") "workers: backend windivert"
+    Check ($st.workers -eq 4) "workers: status reports 4 workers ($($st.workers))"
+    Check ((Fetch) -match '^[23]') "workers: HTTP works"
+    Check ((Fetch) -match '^[23]') "workers: HTTP works again"
+    $s = Ctl @("stats")
+    Check ($s.pkts_out -gt 0 -and $s.pkts_in -gt 0) "workers: packets captured both ways ($($s.pkts_out) out, $($s.pkts_in) in)"
+    Check ($s.triggered -ge 2) "workers: the strategy fired ($($s.triggered))"
+    Check ($s.send_errors -eq 0 -and $s.verdict_errors -eq 0) "workers: no send or verdict errors"
+    Check (Select-String -Quiet -Path $LogW -Pattern 'workers, packets sharded by flow') "workers: the log shows the sharded workers"
+    $r = Ctl @("stop")
+    Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) "workers: engine exits with 0 (got $($p.ExitCode))"
+} finally {
+    if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+    if ($script:Failed -and (Test-Path $LogW)) { Write-Host "---- workers log"; Get-Content $LogW | Select-Object -Last 40 }
+}
+$script:Events = $null
 
 # A missing driver must be a clear error, not a crash.
 $bare = Join-Path $Work "bare"
