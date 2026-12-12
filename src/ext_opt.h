@@ -48,8 +48,9 @@
                                           "label)")},                                                       \
     {"log-target", 0, 1, "syslog", EXT_HELP("also log to syslog (/dev/log)")},                              \
     {"ext-workers", 0, 1, "N|auto",                                                                           \
-     EXT_HELP("Linux: N worker threads, each with its own NFQUEUE (--queue .. --queue+N-1, the rules "        \
-              "balance the flows by address); auto: the CPUs, at most 4 (default 1)")},                       \
+     EXT_HELP("N worker threads: Linux, each with its own NFQUEUE (--queue .. --queue+N-1, the rules "        \
+              "balance the flows by address); Windows, the packets are sharded by flow over the one "         \
+              "WinDivert handle; auto: the CPUs, at most 4 (default 1)")},                                    \
     {"ext-state", 0, 1, "FILE", EXT_HELP("keep the tuner's keys and their arms in FILE across restarts")}
 
 /* --ext-auto (run; src/ext/auto.h) */

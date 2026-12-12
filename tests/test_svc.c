@@ -241,8 +241,11 @@ TEST(svc_workers)
             sb_reset(&err);
         }
     }
-    CHECK_INT(workers("2", 310, 1, 4, &n, &err), -1);
-    CHECK(strstr(err.data, "Linux only") != NULL);
+    CHECK_INT(workers("2", 310, 1, 4, &n, &err), 0); /* Windows: sharded queues, N > 1 is fine */
+    CHECK_INT(n, 2);
+    sb_reset(&err);
+    CHECK_INT(workers("4", 65533, 1, 4, &n, &err), 0); /* Windows: no queue range to respect */
+    CHECK_INT(n, 4);
     sb_reset(&err);
     CHECK_INT(workers("4", 65533, 0, 4, &n, &err), -1);
     CHECK(strstr(err.data, "65535") != NULL);
