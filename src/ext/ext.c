@@ -58,8 +58,6 @@ const char *const ext_features[] = {
     /* --ext-auto: NFLOG and ctnetlink, or a WinDivert sniffer; not on the BSDs */
     "ext_auto",  /* X9: --ext-auto observe (NFLOG, detector), ext_flow/ext_impaired/ext_class, ext_status */
     "ext_treat", /* X11c: --ext-auto propose|apply, --ext-treat-arms, ext_treat */
-#endif
-#if defined(PLAT_LINUX) || defined(_WIN32)
     "ext_workers",    /* X10a: --ext-workers N (Linux: NFQUEUE per worker, Windows: sharded) */
 #endif
 #ifdef PLAT_LINUX
