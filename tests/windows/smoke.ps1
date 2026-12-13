@@ -452,6 +452,7 @@ try {
     $s = Ctl @("stats")
     Check ($s.pkts_out -gt 0 -and $s.pkts_in -gt 0) "workers: packets captured both ways ($($s.pkts_out) out, $($s.pkts_in) in)"
     Check ($s.triggered -ge 2) "workers: the strategy fired ($($s.triggered))"
+    Check ($s.injected -ge 2) "workers: duplicates injected ($($s.injected))"
     Check ($s.send_errors -eq 0 -and $s.verdict_errors -eq 0) "workers: no send or verdict errors"
     Check (Select-String -Quiet -Path $LogW -Pattern 'workers, packets sharded by flow') "workers: the log shows the sharded workers"
     $r = Ctl @("stop")

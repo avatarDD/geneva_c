@@ -302,6 +302,7 @@ static void test_shard(void)
 static sock_t tw_rx[TW_N], tw_tx[TW_N];
 static int tw_acc[TW_N], tw_inj[TW_N], tw_wrong[TW_N]; /* written by worker i only */
 static volatile int tw_done, tw_stop;
+static volatile int tw_fail; /* the worker whose ready read fails, -1: none */
 
 static int tw_open(engine *e, sbuf *err) { return 0; }
 static void tw_nop(engine *e) {}
@@ -340,8 +341,12 @@ static int tw_wake_open(sock_t *rx, sock_t *tx)
     if (*rx == SOCK_INVALID || *tx == SOCK_INVALID ||
         bind(*rx, (struct sockaddr *)&a, sizeof(a)) != 0 ||
         getsockname(*rx, (struct sockaddr *)&a, &alen) != 0 ||
-        connect(*tx, (struct sockaddr *)&a, sizeof(a)) != 0)
+        connect(*tx, (struct sockaddr *)&a, sizeof(a)) != 0) {
+        plat_sock_close(*rx);
+        plat_sock_close(*tx);
+        *rx = *tx = SOCK_INVALID;
         return -1;
+    }
     plat_sock_nonblock(*rx, 1);
     plat_sock_nonblock(*tx, 1);
     return 0;
@@ -356,7 +361,7 @@ static int tw_worker_ready(eng_worker *w)
     while (recv(tw_rx[w->id], (char *)&n, sizeof(n), 0) == (int)sizeof(n))
         for (uint32_t k = 0; k < n; k++)
             engine_packet(w, pkt_buf, pkt_len, DIR_OUT, &id);
-    return 0;
+    return (int)w->id == tw_fail ? -1 : 0;
 }
 
 static const backend tw_backend = {
@@ -380,6 +385,7 @@ static void test_threads(const char *name, const char **ext, int with_inj)
     memset(tw_inj, 0, sizeof(tw_inj));
     memset(tw_wrong, 0, sizeof(tw_wrong));
     tw_done = tw_stop = 0;
+    tw_fail = -1;
     for (int i = 0; i < TW_N; i++) {
         uint32_t n = TW_PKTS;
         CHECK_INT(tw_wake_open(&tw_rx[i], &tw_tx[i]), 0);
@@ -425,6 +431,40 @@ static void test_threads(const char *name, const char **ext, int with_inj)
     CHECK_INT(busy, TW_N); /* every worker its own packets, */
     CHECK_INT(wrong, 0);   /* answered through itself */
     CHECK_INT(inj, with_inj ? TW_N * TW_PKTS : 0);
+}
+
+/* a worker whose ready read fails: the engine must stop on it (wfail) */
+static void test_threads_fail(void)
+{
+    engine_opts o;
+
+    t_current = "engine workers: a failed queue";
+    load_base();
+    memset(tw_acc, 0, sizeof(tw_acc));
+    memset(tw_inj, 0, sizeof(tw_inj));
+    memset(tw_wrong, 0, sizeof(tw_wrong));
+    tw_done = tw_stop = 0;
+    tw_fail = 2; /* worker 2's first ready fails; the others stay idle */
+    for (int i = 0; i < TW_N; i++) {
+        uint32_t n = TW_PKTS;
+        CHECK_INT(tw_wake_open(&tw_rx[i], &tw_tx[i]), 0);
+        if (i == 2)
+            CHECK(send(tw_tx[i], (char *)&n, sizeof(n), 0) > 0);
+    }
+    engine_opts_default(&o);
+    o.apply_fw = 0;
+    o.embedded = 1;
+    o.stop = &tw_stop;
+    o.duration = 30; /* a hang fails the checks below, not the run */
+    o.workers = TW_N;
+    o.backend = &tw_backend;
+    o.strategy = "\\/";
+    CHECK_INT(engine_run(&o), 1); /* EXIT_FAIL: the worker's queue failed */
+    tw_fail = -1;
+    for (int i = 0; i < TW_N; i++) {
+        plat_sock_close(tw_rx[i]);
+        plat_sock_close(tw_tx[i]);
+    }
 }
 
 /* ---- extension hooks ----------------------------------------------------- */
@@ -540,6 +580,7 @@ void suite_engine(void)
     test_worker_path();
     test_shard();
     test_threads("engine workers: threads", NULL, 1);
+    test_threads_fail();
 #if GENEVA_EXT
     {
         /* the hooks share the lists (a read lock); profile 2 has its own

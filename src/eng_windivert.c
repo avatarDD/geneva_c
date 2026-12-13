@@ -165,6 +165,9 @@ static int wake_open(sock_t *rx, sock_t *tx, sbuf *err)
         bind(*rx, (struct sockaddr *)&a, sizeof(a)) != 0 ||
         getsockname(*rx, (struct sockaddr *)&a, &alen) != 0 ||
         connect(*tx, (struct sockaddr *)&a, sizeof(a)) != 0) {
+        plat_sock_close(*rx);
+        plat_sock_close(*tx);
+        *rx = *tx = SOCK_INVALID;
         sb_printf(err, "wake socket: %s", plat_sock_strerror(plat_sock_err()));
         return -1;
     }
