@@ -26,7 +26,7 @@ winws2, dvtws2 и его скрипты). Ниже — матрица парит
 
 | ID | zapret2 | geneva_c 2.0 | Статус | Раздел |
 |---|---|---|---|---|
-| A1 | NFQUEUE, `--qnum`, `FAIL_OPEN`, `NETLINK_NO_ENOBUFS` | NFQUEUE (свой netlink), `--queue`, `--queue-maxlen`, `--queue-bypass`; несколько очередей — `--ext-workers` | с отличием: `NETLINK_NO_ENOBUFS` не ставится: потери ядра считаются (ENOBUFS) | X10a |
+| A1 | NFQUEUE, `--qnum`, `FAIL_OPEN`, `NETLINK_NO_ENOBUFS` | NFQUEUE (свой netlink), `--queue`, `--queue-maxlen`, `--queue-bypass`; несколько очередей — `--ext-workers`; на Windows воркеры на одном общем хэндле, шардинг — `engine_shard` | с отличием: `NETLINK_NO_ENOBUFS` не ставится: потери ядра считаются (ENOBUFS); на Windows переполнение очереди воркера — пакет нетронутым мимо воркера и `overruns` вместо ENOBUFS | X10a |
 | A2 | WinDivert, `--wf-iface`, `--wf-l3`, `--wf-tcp-in/out`, `--wf-udp-in/out`, `--wf-icmp-in/out`, `--wf-ipp-in/out` | `--wf-tcp-in/out`, `--wf-udp-in/out`, `--wf-icmp-in/out`, `--wf-ipp-in/out`, `--wf-iface`, `--wf-l3` под `--ext` | есть | X7b |
 | A3 | `--wf-raw`, `--wf-raw-part` (OR), `--wf-raw-filter` (AND) | `--wf-raw`, `--wf-raw-part`, `--wf-raw-filter` (сборка выражения), прежние `--filter`, `--filter-file` | есть | X7b |
 | A4 | `--wf-tcp-empty` (пустые ACK не перехватываются), `--wf-filter-lan`, `--wf-filter-loopback`, `--wf-priority`, `--wf-dup-check`, `--wf-save` | `--wf-tcp-empty`, `--wf-filter-lan`, `--wf-filter-loopback`, `--wf-priority`, `--wf-save`; `--wf-dup-check` принимается и ничего не делает | с отличием: `--wf-dup-check` ничего не делает | X7b |

@@ -71,7 +71,7 @@
 | `flow_evictions` | (`--first` на Windows) живые потоки, вытесненные из заполненной таблицы (65536) |
 | `held` | (`--ext`) пакеты, задержанные до конца сборки ClientHello; потом они отправляются заново через стратегию |
 | `healthy` | (`--ext` на Linux с `--ext-healthy-mark`) соединения, которые движок отпустил мимо очереди (хирургический путь, `docs/EXT.md`, X10b) |
-| `workers`, `worker_pkts` | (`--ext-workers` больше 1) число воркеров и пакеты каждого из них (`pkts_out + pkts_in`, по порядку очередей): как правила разложили потоки |
+| `workers`, `worker_pkts` | (`--ext-workers` больше 1) число воркеров и пакеты каждого из них (`pkts_out + pkts_in`, по воркерам, 0 — первый): как потоки легли на воркеров |
 | `out_trees`, `in_trees` | `[{"tree": "...", "fired": N}]` — срабатывания каждого дерева (с `--ext-workers` — сумма по копиям стратегии всех воркеров) |
 
 ## Управляющий сокет
@@ -109,7 +109,7 @@ long»), и соединение закрывается. Подписчику с
 | `ping` | — | `ts` |
 | `version` | — | `version`, `proto` |
 | `subscribe` / `unsubscribe` | — | включить / выключить поток событий в это соединение |
-| `status` | — | `mode`, `state`, `version`, `pid`, `uptime_ms`, `backend`, `queue`, `ports`, `server_side`, `firewall`, `filter` (текущее выражение WinDivert; на Linux `null`), `filter_file`, `log_level`, `strategy`, `strategy_file`; с `--ext-workers` больше 1 ещё `workers` (очереди — `queue` .. `queue + workers - 1`) |
+| `status` | — | `mode`, `state`, `version`, `pid`, `uptime_ms`, `backend`, `queue`, `ports`, `server_side`, `firewall`, `filter` (текущее выражение WinDivert; на Linux `null`), `filter_file`, `log_level`, `strategy`, `strategy_file`; с `--ext-workers` больше 1 ещё `workers` (на Linux — очереди `queue` .. `queue + workers - 1`) |
 | `stats` | — | поля `stats` |
 | `reset_stats` | — | обнулить счётчики и состояние стратегии (gas триггеров) |
 | `set_strategy` | `strategy` | заменить стратегию; ответ — каноническая `strategy`. Ошибка разбора оставляет прежнюю. С `profile` — стратегия этого профиля (файл `--ext-profile` или сегмент `--new`): ответ `profile`, `profile_n`, `strategy`, прежняя остаётся при ошибке разбора. Профиль с `--ext-arm` и профиль 1 командной строки отказывают (`ok:false`) |
@@ -186,7 +186,7 @@ geneva ctl --json '{"cmd":"pause"}'
 | `ext_treat` | Linux, Windows | `--ext-auto propose\|apply`, `--ext-treat-arms`, событие `ext_treat` |
 | `ext_obfs` | везде | `xwgobfs`, `xippxor`, `xudp2icmp`, `xsynhide` |
 | `ext_xgen` | везде | `evolve --ext` делает новые x-действия и меняет их параметры (`docs/EVOLVE.md`, «x-действия»); без фичи x-действия только скрещиваются |
-| `ext_workers` | Linux | `--ext-workers N` |
+| `ext_workers` | Linux, Windows | `--ext-workers N` |
 | `ext_surgical` | Linux | `--ext-healthy-mark`, счётчик `healthy` |
 | `ext_ga` | Linux | `--ext-ga` |
 | `ext_ssid` | Linux | `--filter-ssid`, `--filter-ssid-neg` у профиля |
