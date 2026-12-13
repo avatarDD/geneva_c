@@ -198,13 +198,15 @@ static int wd_send_pkt(engine *e, const wd_address *orig, const uint8_t *data, s
         else
             a.bits &= ~WD_IPV6;
     }
-    /* set_filter swaps the handle: take it under hlock, so that a worker
-     * thread never sends through a half-installed one */
+    /* set_filter swaps the handle: send under hlock, so that a worker
+     * never sends through a handle the swap already shut down */
     HANDLE h;
+    int ok;
     plat_mutex_lock(&s->hlock);
     h = s->h;
+    ok = s->send(h, data, (UINT)len, &sent, &a);
     plat_mutex_unlock(&s->hlock);
-    if (!s->send(h, data, (UINT)len, &sent, &a)) {
+    if (!ok) {
         if (log_enabled(LOG_DEBUG)) {
             sbuf m;
             sb_init(&m);
