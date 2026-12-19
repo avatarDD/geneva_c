@@ -261,6 +261,17 @@ static int wd_be_inject(eng_worker *w, const void *pctx, const uint8_t *data, si
  * only WinDivertRecv stays on the receiver thread.
  */
 
+/* The driver clamps its queue length (WD_PARAM_QUEUE_LENGTH) to this range;
+ * the workers' own copies keep the same bound, so --queue-maxlen means the
+ * same on both sides (wd_open_handle, the receiver's shard path). */
+#define WD_QUEUE_MIN 32
+#define WD_QUEUE_MAX 16384
+
+static unsigned wd_queue_cap(unsigned maxlen)
+{
+    return maxlen < WD_QUEUE_MIN ? WD_QUEUE_MIN : maxlen > WD_QUEUE_MAX ? WD_QUEUE_MAX : maxlen;
+}
+
 typedef struct wd_queue {
     struct wd_queue *next;
     wd_address addr;
@@ -282,9 +293,7 @@ static void wd_push(engine *e, const wd_address *addr, const uint8_t *buf, UINT 
 {
     wd_state *s = e->bs;
     wdq *q = &s->wq[engine_shard(buf, n, e->nw)];
-    /* the driver clamps its queue to 16384 (wd_open_handle): keep the
-     * worker copies inside the same bound, however large --queue-maxlen is */
-    unsigned cap = e->o->queue_maxlen > 16384 ? 16384u : e->o->queue_maxlen;
+    unsigned cap = wd_queue_cap(e->o->queue_maxlen);
     plat_mutex_lock(&q->qlock);
     if (q->cnt >= cap) {
         plat_mutex_unlock(&q->qlock);
@@ -465,7 +474,7 @@ static HANDLE wd_open_handle(engine *e, const char *filter, sbuf *err, int *rc)
         return h;
     }
     {
-        UINT64 qlen = o->queue_maxlen < 32 ? 32 : o->queue_maxlen > 16384 ? 16384 : o->queue_maxlen;
+        UINT64 qlen = wd_queue_cap(o->queue_maxlen);
         if (!s->setparam(h, WD_PARAM_QUEUE_LENGTH, qlen))
             LOGW("engine", "WinDivertSetParam(QUEUE_LENGTH) failed");
         s->setparam(h, WD_PARAM_QUEUE_SIZE, 16u << 20);
