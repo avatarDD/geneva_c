@@ -109,7 +109,13 @@ void sb_vprintf(sbuf *b, const char *fmt, va_list ap)
     va_list ap2;
     int n;
     va_copy(ap2, ap);
+    /* gcc's fortify pass false-positives "null format string" on the
+     * NULL-buffer size probe; the probe is the canonical one (C99 allows
+     * a NULL buffer with size 0), so the diagnostic is off around it */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
     n = vsnprintf(NULL, 0, fmt, ap2);
+#pragma GCC diagnostic pop
     va_end(ap2);
     if (n < 0)
         return;
