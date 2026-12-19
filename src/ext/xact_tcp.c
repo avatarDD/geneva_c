@@ -34,10 +34,9 @@ int xa_check_markers(const xact *a, const char *key, int range, sbuf *err)
     for (int i = 0; i < a->np; i++)
         if (!strcmp(a->p[i].k, key))
             v = a->p[i].v;
-    if (!v || v[0] == '#' || v[0] == '%')
+    if (!v || xa_is_prefixed(v))
         return 0;
-    if (v[0] == '\\')
-        v++;
+    v = xa_skip_escape(v);
     n = xmarker_list_parse(v, m, XMARKER_MAX, err);
     if (n < 0)
         return -1;
@@ -56,11 +55,11 @@ int xa_check_num(const xact *a, const char *key, int64_t lo, int64_t hi, sbuf *e
             v = a->p[i].v;
     if (!v)
         return 0;
-    if (v[0] == '#' || v[0] == '%')
+    if (xa_is_prefixed(v))
         return 0;
     {
         int64_t x;
-        if (xa_parse_int(v[0] == '\\' ? v + 1 : v, &x) < 0 || x < lo || x > hi) {
+        if (xa_parse_int(xa_skip_escape(v), &x) < 0 || x < lo || x > hi) {
             sb_printf(err, "bad %s \"%s\"", key, v);
             return -1;
         }
@@ -243,7 +242,7 @@ int xa_tlsmod_list(xrun *r, const char *v, tls_modspec *m)
 int xa_check_tlsmod(const xact *a, const char *who, sbuf *err)
 {
     const char *tm = xa_raw(a, "tlsmod");
-    if (tm && tm[0] != '%' && tm[0] != '#') {
+    if (tm && !xa_is_prefixed(tm)) {
         tls_modspec m;
         if (tls_mod_parse(tm, &m) < 0) {
             sb_printf(err, "%s: invalid tls mod list \"%s\"", who, tm);
@@ -527,7 +526,7 @@ static int check_disorder(const xact *a, sbuf *err)
         for (int i = 0; i < a->np; i++)
             if (!strcmp(a->p[i].k, "seqovl"))
                 v = a->p[i].v;
-        if (v && v[0] != '#' && v[0] != '%' && xmarker_parse(v, &m) < 0) {
+        if (v && !xa_is_prefixed(v) && xmarker_parse(xa_skip_escape(v), &m) < 0) {
             sb_printf(err, "bad seqovl marker \"%s\"", v);
             return -1;
         }
@@ -733,7 +732,7 @@ static int check_faked(const xact *a, sbuf *err)
         for (int i = 0; i < a->np; i++)
             if (!strcmp(a->p[i].k, "pos"))
                 v = a->p[i].v;
-        if (v && v[0] != '#' && v[0] != '%' && xmarker_list_parse(v, m, XMARKER_MAX, err) != 1) {
+        if (v && !xa_is_prefixed(v) && xmarker_list_parse(xa_skip_escape(v), m, XMARKER_MAX, err) != 1) {
             if (!err->len)
                 sb_printf(err, "pos takes one marker");
             return -1;
@@ -756,7 +755,7 @@ static int check_fakeddisorder(const xact *a, sbuf *err)
     for (int i = 0; i < a->np; i++)
         if (!strcmp(a->p[i].k, "seqovl"))
             v = a->p[i].v;
-    if (v && v[0] != '#' && v[0] != '%' && xmarker_parse(v, &m) < 0) {
+    if (v && !xa_is_prefixed(v) && xmarker_parse(xa_skip_escape(v), &m) < 0) {
         sb_printf(err, "bad seqovl marker \"%s\"", v);
         return -1;
     }

@@ -9,6 +9,7 @@
 #include "log.h"
 #include "pcap.h"
 #include "pkt.h"
+#include "plat.h"
 #include "strategy.h"
 #include "test.h"
 #include "util.h"
@@ -425,6 +426,79 @@ TEST(x5b_udp)
     }
 }
 
+/* "-#name": the negated length of a blob, and the "-" escape */
+static char x5b_xlog[512];
+
+static void x5b_xlog_hook(log_level lvl, const char *mod, const char *msg)
+{
+    (void)lvl;
+    if (!strcmp(mod, "xlog"))
+        snprintf(x5b_xlog, sizeof(x5b_xlog), "%s", msg);
+}
+
+TEST(x5b_neg_prefix)
+{
+    static const char ten[] = "0123456789";
+    uint8_t b[300];
+    xl7_view q = view(L7P_QUIC_INITIAL, NULL, 0);
+    run_t r;
+    log_level saved = log_get_level();
+    size_t n;
+
+    blob_reset();
+    CHECK_STR(perr("[UDP:dport:443]-xudplen{increment=-#n2}-| \\/"), "OK");
+    CHECK_STR(perr("[TCP:flags:PA]-xsplit{pos=5;seqovl=-#n2}-| \\/"), "OK");
+    CHECK_INT(blob_opt("n2:0x4142", NULL), 0);
+    n = mk(b, 1, 0, NULL, 0, ten, sizeof(ten) - 1);
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#n2}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && !strcmp(pl(r.out.v[0]), "01234567"));
+    r_close(&r);
+    /* longer than the payload: it will not shrink to nothing */
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#fake_default_http}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
+    r_close(&r);
+    /* a missing blob: the increment cannot be resolved, the packet passes */
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#nosuch}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
+    r_close(&r);
+    /* "\" escapes: "-#x", "#x" and "%x" stay literal */
+    log_set_level(LOG_INFO);
+    log_set_hook(x5b_xlog_hook);
+    n = mk(b, 0, P | A, NULL, 0, "abc", 3);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\-#x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "-#x out ") != NULL);
+    r_close(&r);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\#x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "#x out ") != NULL);
+    r_close(&r);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\%x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "%x out ") != NULL);
+    r_close(&r);
+    /* a zero-length blob: "-#" gives "0", as zapret2's tostring(-#blob) does */
+    {
+        char path[80], spec[128];
+        FILE *f;
+        snprintf(path, sizeof(path), "geneva-test-x5b-%d.empty", (int)plat_getpid());
+        f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f)
+            fclose(f);
+        snprintf(spec, sizeof(spec), "z0:%s", path);
+        CHECK_INT(blob_opt(spec, NULL), 0);
+        remove(path);
+        x5b_xlog[0] = 0;
+        once(&r, "[TCP:flags:PA]-xlog{msg=-#z0}-| \\/", b, n, NULL);
+        CHECK(strstr(x5b_xlog, "0 out ") != NULL && strstr(x5b_xlog, "-0 out ") == NULL);
+        r_close(&r);
+    }
+    log_set_hook(NULL);
+    log_set_level(saved);
+    blob_reset();
+}
+
 /* ---- tls_client_hello_mod ---------------------------------------------------------- */
 
 /* a ClientHello record with extensions ext (elen bytes) */
@@ -744,6 +818,7 @@ void suite_xact5b(void)
     RUN(x5b_wsize);
     RUN(x5b_syndata_rst);
     RUN(x5b_udp);
+    RUN(x5b_neg_prefix);
     RUN(x5b_tlsclone_mod);
     RUN(x5b_tlsclone_records);
     RUN(x5b_tlsclone_tree);

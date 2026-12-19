@@ -283,6 +283,15 @@ void xa_log(const xrun *r, const char *fmt, ...)
 
 /* ---- argument values ----------------------------------------------------------- */
 
+int xa_is_prefixed(const char *v) { return v[0] == '#' || v[0] == '%' || (v[0] == '-' && v[1] == '#'); }
+
+const char *xa_skip_escape(const char *v)
+{
+    if (v[0] == '\\' && (v[1] == '#' || v[1] == '%' || (v[1] == '-' && v[2] == '#')))
+        return v + 1;
+    return v;
+}
+
 const char *xa_arg(xrun *r, const char *key, size_t *len)
 {
     const xparam *p = find(r->a, key);
@@ -294,15 +303,27 @@ const char *xa_arg(xrun *r, const char *key, size_t *len)
         return NULL;
     }
     v = p->v ? p->v : "";
-    if (v[0] == '#' || v[0] == '%') {
-        const uint8_t *b = xa_blob_named(r, v + 1, &n);
+    if (xa_is_prefixed(v)) {
+        int neg = v[0] == '-';
+        const char *name = v + (neg ? 2 : 1);
+        const uint8_t *b = xa_blob_named(r, name, &n);
         char *dst;
         if (r->nscratch >= 2)
             r->nscratch = 0; /* two values live at a time at most */
         dst = (char *)r->scratch[r->nscratch++];
         if (!b) {
-            xa_log(r, "blob \"%s\" of %s unavailable", v + 1, key);
+            xa_log(r, "blob \"%s\" of %s unavailable", name, key);
             return NULL;
+        }
+        if (neg) {
+            /* zapret2: tostring(-#blob), so zero is "0", not "-0" */
+            if (n)
+                snprintf(dst, 256, "-%llu", (unsigned long long)n);
+            else
+                snprintf(dst, 256, "0");
+            if (len)
+                *len = strlen(dst);
+            return dst;
         }
         if (v[0] == '#') {
             snprintf(dst, 256, "%llu", (unsigned long long)n);
@@ -311,7 +332,7 @@ const char *xa_arg(xrun *r, const char *key, size_t *len)
             return dst;
         }
         if (n > 255) {
-            xa_log(r, "blob \"%s\" is too long for %s", v + 1, key);
+            xa_log(r, "blob \"%s\" is too long for %s", name, key);
             return NULL;
         }
         memcpy(dst, b, n);
@@ -320,8 +341,7 @@ const char *xa_arg(xrun *r, const char *key, size_t *len)
             *len = n;
         return dst;
     }
-    if (v[0] == '\\' && (v[1] == '#' || v[1] == '%'))
-        v++;
+    v = xa_skip_escape(v);
     if (len)
         *len = strlen(v);
     return v;
@@ -510,10 +530,10 @@ static int std_one(xrun *r, const xparam *p, xfool *f, xsendopt *o, sbuf *err)
             sb_printf(err, "%s: cannot resolve \"%s\"", k, p->v);
             return -1;
         }
-    } else if (v && !r && (v[0] == '#' || v[0] == '%')) {
+    } else if (v && !r && xa_is_prefixed(v)) {
         return 0;
-    } else if (v && v[0] == '\\' && (v[1] == '#' || v[1] == '%')) {
-        v++;
+    } else if (v) {
+        v = xa_skip_escape(v);
     }
     if (is_flag_key(k)) {
         if (v) {

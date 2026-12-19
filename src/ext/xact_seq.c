@@ -112,14 +112,14 @@ static int check_oob(const xact *a, sbuf *err)
 {
     const char *c = xa_raw(a, "char"), *u = xa_raw(a, "urp");
     xmarker m;
-    if (xa_has(a, "char") && (!c || strlen(c) != 1) && !(c && (*c == '%' || *c == '#'))) {
+    if (xa_has(a, "char") && (!c || strlen(c) != 1) && !(c && xa_is_prefixed(c))) {
         sb_puts(err, "xoob: char must be exactly one character");
         return -1;
     }
     if (xa_check_num(a, "byte", 0, 255, err) < 0)
         return -1;
     if (xa_has(a, "urp") &&
-        (!u || (strcmp(u, "b") && strcmp(u, "e") && *u != '%' && *u != '#' && xmarker_parse(u, &m) < 0))) {
+        (!u || (strcmp(u, "b") && strcmp(u, "e") && !xa_is_prefixed(u) && xmarker_parse(xa_skip_escape(u), &m) < 0))) {
         sb_printf(err, "xoob: urp is b, e or a marker, not '%s'", u ? u : "");
         return -1;
     }

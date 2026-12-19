@@ -42,7 +42,7 @@ static int check_udplen(const xact *a, sbuf *err)
         xa_check_num(a, "increment", -65535, 65535, err) < 0 ||
         xa_check_num(a, "pattern_offset", 0, 65535, err) < 0 || xa_check_blob(a, "pattern", err) < 0)
         return -1;
-    if (v && v[0] != '#' && v[0] != '%' && xa_parse_int(v, &inc) == 0 && !inc) {
+    if (v && !xa_is_prefixed(v) && xa_parse_int(xa_skip_escape(v), &inc) == 0 && !inc) {
         sb_puts(err, "xudplen: increment 0 does nothing");
         return -1;
     }
