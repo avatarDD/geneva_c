@@ -14,8 +14,8 @@
  *
  * With --ext-workers the receiver instead shards every packet onto the
  * worker's own queue (engine_shard) and wakes that worker, which runs the
- * engine under its own lock; WinDivertSend is one DeviceIoctl per call, so
- * the workers send through the single handle concurrently.
+ * engine under its own lock; every send goes through the handle lock, so a
+ * set_filter swap can never leave a worker on a closed handle.
  */
 #include "engine_int.h"
 
@@ -211,10 +211,9 @@ static int wd_be_inject(eng_worker *w, const void *pctx, const uint8_t *data, si
  * shards every packet (engine_shard) onto one of the workers' queues and
  * wakes that worker; the worker runs the engine under its own lock. A full
  * queue lets the packet go on unmodified and counts an overrun (what
- * NFQUEUE reports as ENOBUFS on Linux). WinDivertSend is one DeviceIoctl
- * per call with no shared state, and the driver's own lock serialises the
- * packets, so the workers may send through the single handle concurrently;
- * only WinDivertRecv stays on the receiver thread.
+ * NFQUEUE reports as ENOBUFS on Linux). Sends go through the single handle
+ * under hlock (wd_send_pkt), so a set_filter swap can never leave a worker
+ * on a closed handle; only WinDivertRecv stays on the receiver thread.
  */
 
 /* The driver clamps its queue length (WD_PARAM_QUEUE_LENGTH) to this range;
@@ -410,13 +409,16 @@ static int wd_be_open(engine *e, sbuf *err)
     if (e->threaded) { /* one queue and wake pair per worker */
         s->nq = e->nw;
         s->wq = xcalloc(s->nq, sizeof(*s->wq));
-        /* every entry is valid before any open can fail: the entries past
-         * the failure were never opened but must still be closeable */
-        for (unsigned i = 0; i < s->nq; i++)
-            wdq_init(&s->wq[i]);
-        for (unsigned i = 0; i < s->nq; i++)
-            if (wdq_open(&s->wq[i], err) < 0)
+        /* every entry ends up valid: a failed open closes its own pair and
+         * leaves the entry INVALID, and the entries past it are initialised
+         * here, so wdq_close can handle all of them (wdq_init, wdq_close) */
+        for (unsigned i = 0; i < s->nq; i++) {
+            if (wdq_open(&s->wq[i], err) < 0) {
+                for (unsigned j = i + 1; j < s->nq; j++)
+                    wdq_init(&s->wq[j]);
                 return EXIT_FAIL;
+            }
+        }
     }
     if (o->fw.filter) {
         /* the caller's expression: its own errors, at its own positions */
