@@ -9,7 +9,9 @@
   WinDivert, движок шардит пакеты по потокам (`engine_shard`: FNV-1a по
   4-tuple, симметричный Xor), переполнение очереди воркера — отправка
   пакета нетронутым и счётчик `overruns` (отклонение от ENOBUFS —
-  `docs/PARITY.md`, A1). `test_threads` в `tests/test_engine.c`
+  `docs/PARITY.md`, A1). Очередь воркера — переносимый модуль `src/wdq.c`
+  (юнит-тест push/pop/переполнения); кламп `--queue-maxlen` у воркера
+  тот же, что у драйвера (32–16384). `test_threads` в `tests/test_engine.c`
   кросс-платформенный (loopback UDP-пары вместо пайпов); в smoke
   `tests/windows/smoke.ps1` — секция X10a (`--ext-workers 4`).
 

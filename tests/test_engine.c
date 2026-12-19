@@ -11,6 +11,7 @@
 #include "strategy.h"
 #include "test.h"
 #include "util.h"
+#include "wdq.h"
 
 /* "base" of golden_pkt.h: TCP 10.0.0.1:40000 -> 10.0.0.2:80 [PA] with an HTTP GET */
 static const char base_hex[] =
@@ -328,28 +329,14 @@ static int tw_inject(eng_worker *w, const void *pctx, const uint8_t *data, size_
     return 0;
 }
 
-/* one bound loopback UDP pair per worker, like the WinDivert backend's */
+/* one bound loopback UDP pair per worker, the shared queue helper (X10a) */
 static int tw_wake_open(sock_t *rx, sock_t *tx)
 {
-    struct sockaddr_in a;
-    socklen_t alen = sizeof(a);
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    *rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    *tx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (*rx == SOCK_INVALID || *tx == SOCK_INVALID ||
-        bind(*rx, (struct sockaddr *)&a, sizeof(a)) != 0 ||
-        getsockname(*rx, (struct sockaddr *)&a, &alen) != 0 ||
-        connect(*tx, (struct sockaddr *)&a, sizeof(a)) != 0) {
-        plat_sock_close(*rx);
-        plat_sock_close(*tx);
-        *rx = *tx = SOCK_INVALID;
-        return -1;
-    }
-    plat_sock_nonblock(*rx, 1);
-    plat_sock_nonblock(*tx, 1);
-    return 0;
+    sbuf err;
+    sb_init(&err);
+    int rc = wdq_wake_open(rx, tx, &err);
+    sb_free(&err);
+    return rc;
 }
 
 static sock_t tw_fd(eng_worker *w) { return tw_rx[w->id]; }
