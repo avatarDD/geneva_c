@@ -44,9 +44,10 @@ typedef struct {
 int xsvc_parse(const args_t *a, xsvc *s, sbuf *err);
 
 /* --ext-workers N|auto (1..64; auto: ncpu, at most 4): the worker threads
- * of the engine, each with its own NFQUEUE (queue .. queue+N-1). windows:
- * refused there for now. Returns 0 with *out (1 without the option), or -1
- * with a message in err. */
+ * of the engine. Linux: each worker gets its own NFQUEUE (queue ..
+ * queue+N-1); Windows: the workers share one WinDivert handle and the
+ * engine shards the packets by flow. Returns 0 with *out (1 without the
+ * option), or -1 with a message in err. */
 #define XSVC_MAX_WORKERS 64
 #define XSVC_AUTO_WORKERS 4
 int xsvc_workers(const args_t *a, uint16_t queue, int windows, unsigned ncpu, unsigned *out, sbuf *err);
