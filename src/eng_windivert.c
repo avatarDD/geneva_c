@@ -282,8 +282,11 @@ static void wd_push(engine *e, const wd_address *addr, const uint8_t *buf, UINT 
 {
     wd_state *s = e->bs;
     wdq *q = &s->wq[engine_shard(buf, n, e->nw)];
+    /* the driver clamps its queue to 16384 (wd_open_handle): keep the
+     * worker copies inside the same bound, however large --queue-maxlen is */
+    unsigned cap = e->o->queue_maxlen > 16384 ? 16384u : e->o->queue_maxlen;
     plat_mutex_lock(&q->qlock);
-    if (q->cnt >= e->o->queue_maxlen) {
+    if (q->cnt >= cap) {
         plat_mutex_unlock(&q->qlock);
         InterlockedIncrement(&q->qover);
         wd_send_pkt(e, addr, buf, n, 0); /* the packet goes on unmodified */
@@ -493,12 +496,15 @@ static int wd_be_open(engine *e, sbuf *err)
     if (e->threaded) { /* one queue and wake pair per worker */
         s->nq = e->nw;
         s->wq = xcalloc(s->nq, sizeof(*s->wq));
+        /* every entry is valid before any open can fail: the failed run
+         * still closes and destroys all of them */
         for (unsigned i = 0; i < s->nq; i++) {
             s->wq[i].wake_rx = s->wq[i].wake_tx = SOCK_INVALID;
             plat_mutex_init(&s->wq[i].qlock);
+        }
+        for (unsigned i = 0; i < s->nq; i++)
             if (wake_open(&s->wq[i].wake_rx, &s->wq[i].wake_tx, err) < 0)
                 return EXIT_FAIL;
-        }
     }
     if (o->fw.filter) {
         /* the caller's expression: its own errors, at its own positions */
