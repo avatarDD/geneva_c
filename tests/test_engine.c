@@ -8,9 +8,11 @@
 #include "args.h"
 #include "engine_int.h"
 #include "ext_opt.h"
+#include "pkt.h"
 #include "strategy.h"
 #include "test.h"
 #include "util.h"
+#include "wdq.h"
 
 /* "base" of golden_pkt.h: TCP 10.0.0.1:40000 -> 10.0.0.2:80 [PA] with an HTTP GET */
 static const char base_hex[] =
@@ -47,6 +49,7 @@ static int fake_inject(eng_worker *w, const void *pctx, const uint8_t *data, siz
 
 static const backend fake_backend = {
     "fake", sizeof(uint32_t), NULL, NULL, NULL, NULL, NULL, fake_verdict, fake_inject, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    0,
 };
 
 static void load_base(void)
@@ -152,21 +155,368 @@ static void test_worker_path(void)
     teardown(&e);
 }
 
+/* ---- engine_shard: the worker a packet belongs to (X10a) ------------------- */
+
+static void put16(uint8_t *d, uint16_t v)
+{
+    d[0] = (uint8_t)(v >> 8);
+    d[1] = (uint8_t)v;
+}
+
+/* IPv4 TCP, 40 bytes: src -> dst, sport -> dport, SYN. */
+static size_t mk_v4_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport)
+{
+    memset(out, 0, 40);
+    out[0] = 0x45;
+    put16(out + 2, 40);      /* total length */
+    put16(out + 6, 0x4000);  /* DF */
+    out[8] = 64;
+    out[9] = 6;              /* TCP */
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 20, sport);
+    put16(out + 22, dport);
+    out[32] = 0x50;          /* data offset 5 */
+    out[33] = 0x02;          /* SYN */
+    return 40;
+}
+
+/* IPv6 TCP, 60 bytes. */
+static size_t mk_v6_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst, uint16_t sport, uint16_t dport)
+{
+    memset(out, 0, 60);
+    out[0] = 0x60;
+    put16(out + 4, 20);      /* payload length */
+    out[6] = 6;              /* next header: TCP */
+    out[7] = 64;
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    put16(out + 40, sport);
+    put16(out + 42, dport);
+    out[52] = 0x50;
+    out[53] = 0x02;
+    return 60;
+}
+
+/* IPv4 ICMP, 28 bytes: no ports (the address-only fallback). */
+static size_t mk_v4_icmp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    out[8] = 64;
+    out[9] = 1;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    out[20] = 8;             /* echo request */
+    return 28;
+}
+
+/* IPv4 fragment with a nonzero offset: the payload holds no ports. */
+static size_t mk_v4_frag(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    put16(out + 6, 0x2000 | 185); /* MF, offset 23 */
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 28;
+}
+
+static void test_shard(void)
+{
+    uint8_t a4[4] = { 10, 0, 0, 1 }, b4[4] = { 10, 0, 0, 2 };
+    uint8_t a6[16], b6[16];
+    uint8_t fwd[64], rev[64];
+    int distinct[8];
+    size_t nf, nr;
+    unsigned s;
+    int ndist;
+
+    t_current = "engine shard: v4 and v6, both directions";
+    memset(a6, 0, sizeof(a6));
+    a6[15] = 1;
+    memset(b6, 0, sizeof(b6));
+    b6[15] = 2;
+
+    nf = mk_v4_tcp(fwd, a4, b4, 40000, 80);
+    nr = mk_v4_tcp(rev, b4, a4, 80, 40000);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s); /* the reply: the same shard */
+    CHECK_INT(engine_shard(fwd, nf, 1), 0);      /* one worker: always 0 */
+
+    nf = mk_v6_tcp(fwd, a6, b6, 40000, 80);
+    nr = mk_v6_tcp(rev, b6, a6, 80, 40000);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    t_current = "engine shard: ICMP and fragments, addresses only";
+    nf = mk_v4_icmp(fwd, a4, b4);
+    nr = mk_v4_icmp(rev, b4, a4);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    /* A continuation fragment carries no L4 ports, so such fragments hash
+     * by address only, like the kernel's RSS: both directions still meet. */
+    nf = mk_v4_frag(fwd, a4, b4);
+    nr = mk_v4_frag(rev, b4, a4);
+    s = engine_shard(fwd, nf, 8);
+    CHECK(s < 8);
+    CHECK_INT(engine_shard(rev, nr, 8), (int)s);
+
+    t_current = "engine shard: unparseable packets, spread over workers";
+    CHECK_INT(engine_shard((const uint8_t *)"\x45\x00", 2, 8), 0); /* too short */
+    CHECK_INT(engine_shard(fwd, 0, 8), 0);                         /* empty */
+    CHECK_INT(engine_shard((const uint8_t *)"\x50\x00\x00", 3, 8), 0); /* not IP */
+
+    memset(distinct, 0, sizeof(distinct));
+    ndist = 0;
+    for (uint16_t port = 40000; port < 40032; port++) {
+        nf = mk_v4_tcp(fwd, a4, b4, port, 80);
+        s = engine_shard(fwd, nf, 8);
+        CHECK(s < 8);
+        if (!distinct[s]) {
+            distinct[s] = 1;
+            ndist++;
+        }
+    }
+    CHECK(ndist == 8); /* the 32 ports land on every shard: the hash is well mixed */
+}
+
+/* ---- the light parse against the real parser ------------------------------- */
+
+/* A frozen copy of engine.c's helpers: the corpus pins engine_shard's light
+ * header walk against pkt_parse, so a drift between the two shows up as a
+ * failing index instead of a wrong shard on a router. */
+static uint32_t ref_shard_hash(const uint8_t *b, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+static uint32_t ref_shard_endpoint(const uint8_t *addr, size_t alen, uint16_t port)
+{
+    uint8_t b[18];
+    memcpy(b, addr, alen);
+    b[alen] = (uint8_t)(port >> 8);
+    b[alen + 1] = (uint8_t)port;
+    return ref_shard_hash(b, alen + 2);
+}
+
+static unsigned shard_ref(const uint8_t *data, size_t len, unsigned n)
+{
+    gpkt *p;
+    size_t alen;
+    uint32_t a, b;
+
+    if (n <= 1)
+        return 0;
+    p = pkt_parse(data, len);
+    if (!p)
+        return 0;
+    alen = p->ipver == 6 ? 16 : 4;
+    if (p->l4 == LAYER_TCP || p->l4 == LAYER_UDP) {
+        a = ref_shard_endpoint(p->src, alen, p->sport);
+        b = ref_shard_endpoint(p->dst, alen, p->dport);
+    } else {
+        a = ref_shard_endpoint(p->src, alen, 0);
+        b = ref_shard_endpoint(p->dst, alen, 0);
+    }
+    pkt_free(p);
+    return (unsigned)((a ^ b) % n);
+}
+
+#define CHECK_SHARD(buf, len) \
+    do { \
+        CHECK_INT(engine_shard(buf, len, 8), (int)shard_ref(buf, len, 8)); \
+        CHECK_INT(engine_shard(buf, len, 1), 0); \
+    } while (0)
+
+/* IPv4 with options (ihl 6): the ports sit past the extended header. */
+static size_t mk_v4_opts_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 44);
+    out[0] = 0x46;
+    put16(out + 2, 44);
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 24, 40000);
+    put16(out + 26, 80);
+    out[36] = 0x50; /* data offset 5 */
+    return 44;
+}
+
+/* IPv4 TCP truncated before the L4 header is complete: no ports. */
+static size_t mk_v4_trunc(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 32);
+    out[0] = 0x45;
+    put16(out + 2, 44); /* claims more than the buffer holds */
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 32; /* end clamps to len, n = 12 < 20 */
+}
+
+/* IPv4 TCP claiming data offset 4: the header is short, no ports. */
+static size_t mk_v4_dofs4(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 40);
+    out[0] = 0x45;
+    put16(out + 2, 40);
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    out[32] = 0x40; /* data offset 4 */
+    return 40;
+}
+
+/* IPv4 GRE: a protocol without ports. */
+static size_t mk_v4_gre(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    out[8] = 64;
+    out[9] = 47;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 28;
+}
+
+/* IPv4 first fragment (MF, offset 0) carrying UDP ports. */
+static size_t mk_v4_frag0(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    put16(out + 6, 0x2000); /* MF, offset 0: not a continuation */
+    out[8] = 64;
+    out[9] = 17;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 20, 40000);
+    put16(out + 22, 80);
+    return 28;
+}
+
+/* IPv6 with a hop-by-hop header and a fragment header: the continuation is
+ * marked, so no ports even though a TCP header follows. */
+static size_t mk_v6_ext_frag(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 76);
+    out[0] = 0x60;
+    put16(out + 4, 36); /* payload: hbh 8 + frag 8 + TCP 20 */
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[40] = 44; /* next: fragment header */
+    out[41] = 0;  /* hbh length 8 */
+    out[48] = 6;  /* next: TCP */
+    put16(out + 50, 0x20); /* fragment residue: a continuation */
+    put16(out + 56, 40000);
+    put16(out + 58, 80);
+    out[68] = 0x50; /* data offset 5 */
+    return 76;
+}
+
+/* IPv6 truncated before the L4 header is complete: no ports. */
+static size_t mk_v6_trunc(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 48);
+    out[0] = 0x60;
+    put16(out + 4, 28); /* payload longer than the buffer holds */
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[6] = 6;
+    return 48; /* end clamps to len, n = 8 < 20 */
+}
+
+/* IPv6 ICMPv6: a protocol without ports. */
+static size_t mk_v6_icmp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 60);
+    out[0] = 0x60;
+    put16(out + 4, 20);
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[6] = 58;
+    return 60;
+}
+
+static void test_shard_corpus(void)
+{
+    uint8_t a4[4] = { 10, 0, 0, 1 }, b4[4] = { 10, 0, 0, 2 };
+    uint8_t a6[16], b6[16];
+    uint8_t fwd[128], rev[128];
+    size_t nf, nr;
+
+    t_current = "engine shard: the light parse matches pkt_parse";
+    memset(a6, 0, sizeof(a6));
+    a6[15] = 1;
+    memset(b6, 0, sizeof(b6));
+    b6[15] = 2;
+
+    nf = mk_v4_tcp(fwd, a4, b4, 40000, 80);
+    CHECK_SHARD(fwd, nf);
+    nr = mk_v4_tcp(rev, b4, a4, 80, 40000);
+    CHECK_SHARD(rev, nr);
+    nf = mk_v4_opts_tcp(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_trunc(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_dofs4(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_gre(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_frag0(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_frag(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_icmp(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_tcp(fwd, a6, b6, 40000, 80);
+    CHECK_SHARD(fwd, nf);
+    nr = mk_v6_tcp(rev, b6, a6, 80, 40000);
+    CHECK_SHARD(rev, nr);
+    nf = mk_v6_ext_frag(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_trunc(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_icmp(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    CHECK_SHARD((const uint8_t *)"\x45\x00", 2);     /* too short */
+    CHECK_SHARD(fwd, 0);                             /* empty */
+    CHECK_SHARD((const uint8_t *)"\x50\x00\x00", 3); /* not IP */
+}
+
 /* ---- --ext-workers: engine_run with worker threads ------------------------ */
 
-#ifndef _WIN32
-#  include <unistd.h>
-#  if GENEVA_EXT
-#    include "ext/ext.h"
-#  endif
+#if GENEVA_EXT
+#include "ext/ext.h"
+#endif
 
-#  define TW_N 4      /* workers */
-#  define TW_PKTS 400 /* packets per worker */
+#define TW_N 4      /* workers */
+#define TW_PKTS 400 /* packets per worker */
 
-/* each worker's pipe: one byte is one packet */
-static int tw_pipe[TW_N][2];
+/* each worker's wake pair: one datagram carries the worker's packet count.
+ * Per-packet datagrams would overflow the loopback UDP queue (the default
+ * rmem, ~212 KiB, holds ~221 of them) and drop the tail silently. */
+static sock_t tw_rx[TW_N], tw_tx[TW_N];
 static int tw_acc[TW_N], tw_inj[TW_N], tw_wrong[TW_N]; /* written by worker i only */
 static volatile int tw_done, tw_stop;
+static volatile int tw_fail; /* the worker whose ready read fails, -1: none */
 
 static int tw_open(engine *e, sbuf *err) { return 0; }
 static void tw_nop(engine *e) {}
@@ -192,43 +542,54 @@ static int tw_inject(eng_worker *w, const void *pctx, const uint8_t *data, size_
     return 0;
 }
 
-static sock_t tw_fd(eng_worker *w) { return tw_pipe[w->id][0]; }
+/* one bound loopback UDP pair per worker, the shared queue helper (X10a) */
+static int tw_wake_open(sock_t *rx, sock_t *tx)
+{
+    sbuf err;
+    sb_init(&err);
+    int rc = wdq_wake_open(rx, tx, &err);
+    sb_free(&err);
+    return rc;
+}
+
+static sock_t tw_fd(eng_worker *w) { return tw_rx[w->id]; }
 
 static int tw_worker_ready(eng_worker *w)
 {
-    uint8_t b[64];
-    ssize_t n = read(tw_pipe[w->id][0], b, sizeof(b));
-    uint32_t id = w->id;
-    for (ssize_t i = 0; i < n; i++)
-        engine_packet(w, pkt_buf, pkt_len, DIR_OUT, &id);
-    return n < 0 ? -1 : 0;
+    /* the datagram is a count: run that many packets, then idle on poll */
+    uint32_t n = 0, id = w->id;
+    while (recv(tw_rx[w->id], (char *)&n, sizeof(n), 0) == (int)sizeof(n))
+        for (uint32_t k = 0; k < n; k++)
+            engine_packet(w, pkt_buf, pkt_len, DIR_OUT, &id);
+    return (int)w->id == tw_fail ? -1 : 0;
 }
 
 static const backend tw_backend = {
     "threads", sizeof(uint32_t), tw_open, tw_nop, tw_nop, tw_pollfds, tw_ready, tw_verdict, tw_inject, 0,
     NULL, NULL, NULL, NULL, NULL, tw_fd, tw_worker_ready, NULL,
+    0,
 };
 
-#  define TW_STRATEGY "[TCP:flags:PA]-duplicate(tamper{TCP:seq:corrupt},sleep{5})-| \\/"
+#define TW_STRATEGY "[TCP:flags:PA]-duplicate(tamper{TCP:seq:corrupt},sleep{5})-| \\/"
 
 /* ext: the --ext command line (NULL: without), with_inj: whether the
  * packets get the strategy */
 static void test_threads(const char *name, const char **ext, int with_inj)
 {
     engine_opts o;
-    uint8_t ones[TW_PKTS];
     int acc = 0, inj = 0, wrong = 0, busy = 0;
 
     t_current = name;
     load_base();
-    memset(ones, 1, sizeof(ones));
     memset(tw_acc, 0, sizeof(tw_acc));
     memset(tw_inj, 0, sizeof(tw_inj));
     memset(tw_wrong, 0, sizeof(tw_wrong));
     tw_done = tw_stop = 0;
+    tw_fail = -1;
     for (int i = 0; i < TW_N; i++) {
-        CHECK_INT(pipe(tw_pipe[i]), 0);
-        CHECK(write(tw_pipe[i][1], ones, sizeof(ones)) == (ssize_t)sizeof(ones));
+        uint32_t n = TW_PKTS;
+        CHECK_INT(tw_wake_open(&tw_rx[i], &tw_tx[i]), 0);
+        CHECK(send(tw_tx[i], (char *)&n, sizeof(n), 0) > 0);
     }
     engine_opts_default(&o);
     o.apply_fw = 0;
@@ -239,7 +600,7 @@ static void test_threads(const char *name, const char **ext, int with_inj)
     o.backend = &tw_backend;
     /* the delayed copies go out from the workers' own timers */
     o.strategy = TW_STRATEGY;
-#  if GENEVA_EXT
+#if GENEVA_EXT
     if (ext) {
         static const optdef defs[] = {{"strategy", 's', 1, "S", ""}, EXT_OPT, EXT_PROFILE_OPTS,
                                       {NULL, 0, 0, NULL, NULL}};
@@ -254,24 +615,57 @@ static void test_threads(const char *name, const char **ext, int with_inj)
         o.ext = ext_engine_hooks();
         o.strategy = "\\/";
     }
-#  endif
+#endif
     CHECK_INT(engine_run(&o), 0);
-#  if GENEVA_EXT
+#if GENEVA_EXT
     if (ext)
         ext_deactivate();
-#  endif
+#endif
     for (int i = 0; i < TW_N; i++) {
         acc += tw_acc[i], inj += tw_inj[i], wrong += tw_wrong[i];
         busy += tw_acc[i] == TW_PKTS;
-        close(tw_pipe[i][0]);
-        close(tw_pipe[i][1]);
+        plat_sock_close(tw_rx[i]);
+        plat_sock_close(tw_tx[i]);
     }
     CHECK_INT(acc, TW_N * TW_PKTS);
     CHECK_INT(busy, TW_N); /* every worker its own packets, */
     CHECK_INT(wrong, 0);   /* answered through itself */
     CHECK_INT(inj, with_inj ? TW_N * TW_PKTS : 0);
 }
-#endif
+
+/* a worker whose ready read fails: the engine must stop on it (wfail) */
+static void test_threads_fail(void)
+{
+    engine_opts o;
+
+    t_current = "engine workers: a failed queue";
+    load_base();
+    memset(tw_acc, 0, sizeof(tw_acc));
+    memset(tw_inj, 0, sizeof(tw_inj));
+    memset(tw_wrong, 0, sizeof(tw_wrong));
+    tw_done = tw_stop = 0;
+    tw_fail = 2; /* worker 2's first ready fails; the others stay idle */
+    for (int i = 0; i < TW_N; i++) {
+        uint32_t n = TW_PKTS;
+        CHECK_INT(tw_wake_open(&tw_rx[i], &tw_tx[i]), 0);
+        if (i == 2)
+            CHECK(send(tw_tx[i], (char *)&n, sizeof(n), 0) > 0);
+    }
+    engine_opts_default(&o);
+    o.apply_fw = 0;
+    o.embedded = 1;
+    o.stop = &tw_stop;
+    o.duration = 30; /* a hang fails the checks below, not the run */
+    o.workers = TW_N;
+    o.backend = &tw_backend;
+    o.strategy = "\\/";
+    CHECK_INT(engine_run(&o), 1); /* EXIT_FAIL: the worker's queue failed */
+    tw_fail = -1;
+    for (int i = 0; i < TW_N; i++) {
+        plat_sock_close(tw_rx[i]);
+        plat_sock_close(tw_tx[i]);
+    }
+}
 
 /* ---- extension hooks ----------------------------------------------------- */
 
@@ -384,9 +778,11 @@ static void test_hooks(void)
 void suite_engine(void)
 {
     test_worker_path();
-#ifndef _WIN32
+    test_shard();
+    test_shard_corpus();
     test_threads("engine workers: threads", NULL, 1);
-#  if GENEVA_EXT
+    test_threads_fail();
+#if GENEVA_EXT
     {
         /* the hooks share the lists (a read lock); profile 2 has its own
          * strategy (each worker a copy of it), */
@@ -394,7 +790,7 @@ void suite_engine(void)
         /* the autolist takes them one by one (the write lock); the host is
          * not in it: no strategy */
         char f[96];
-        snprintf(f, sizeof(f), "geneva-test-tw-%d.txt", (int)getpid());
+        snprintf(f, sizeof(f), "geneva-test-tw-%d.txt", plat_getpid());
         remove(f);
         {
             const char *v2[] = {"--ext", "--filter-tcp", "443", "--new", "--filter-tcp", "80", "--hostlist-auto", f,
@@ -404,7 +800,6 @@ void suite_engine(void)
         }
         remove(f);
     }
-#  endif
 #endif
     test_hooks();
 }

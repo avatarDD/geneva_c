@@ -330,9 +330,10 @@ const backend divert_backend = {
     dv_be_meta,
     NULL, /* inject_x: no marks or interfaces, x-action packets go through inject */
     NULL, /* detach: a diverted packet is a copy, the stack is not held up */
-    NULL, /* worker_fd: one socket (--ext-workers is Linux only) */
+    NULL, /* worker_fd: one socket, no --ext-workers */
     NULL,
     NULL, /* healthy: no conntrack mark (Linux only) */
+    0,
 };
 
 #endif

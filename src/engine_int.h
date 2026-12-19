@@ -100,6 +100,10 @@ typedef struct backend {
      * also puts fw.healthy_mark into its connection's mark, and the rules
      * stop queueing the connection. NULL: the backend cannot. */
     void (*healthy)(eng_worker *w, const void *pctx);
+    /* --ext-workers: 1 when every worker gets its own kernel queue
+     * (nfqueue); 0 when the workers share one handle and packets are
+     * sharded by flow (WinDivert). */
+    int queues;
 } backend;
 
 /* A packet waiting for its sleep to end. */
@@ -260,6 +264,13 @@ void engine_replay(eng_worker *w, strategy *st, const uint8_t *data, size_t len,
 /* Runs one captured packet through the strategy (call with e->lock held).
  * dir is DIR_OUT, DIR_IN, or -1 to decide by the ports. */
 void engine_packet(eng_worker *w, const uint8_t *data, size_t len, int dir, const void *pctx);
+
+/* --ext-workers: the worker index a packet belongs to (X10a). Symmetric over
+ * the 4-tuple: both directions of one connection get the same index, so the
+ * reply of a flow reaches the worker holding its state. The backends without
+ * queues (WinDivert) shard packets with it themselves; n <= 1 gives 0, and so
+ * does a packet that does not parse. */
+unsigned engine_shard(const uint8_t *data, size_t len, unsigned n);
 
 /* Packet backends. */
 extern const backend nfq_backend;       /* Linux */

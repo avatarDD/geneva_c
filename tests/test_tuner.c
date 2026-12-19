@@ -587,6 +587,7 @@ static int t_inject(eng_worker *w, const void *pctx, const uint8_t *data, size_t
 static const backend tbe = {
     "fake", sizeof(uint32_t), NULL, NULL, NULL, NULL, NULL, t_verdict, t_inject, 0, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL,
+    0,
 };
 
 static void epkt(engine *e, int c2s, unsigned port, unsigned flags, uint32_t seq, uint32_t ack, const char *d)

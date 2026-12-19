@@ -53,6 +53,7 @@ void suite_wlan(void);
 void suite_blockcheck(void);
 void suite_obfs(void);
 void suite_xgen(void);
+void suite_wdq(void);
 
 int main(void)
 {
@@ -69,6 +70,7 @@ int main(void)
     suite_flow();
     suite_ext();
     suite_engine();
+    suite_wdq();
     suite_crypto();
     suite_censor_x();
     suite_ctrack();

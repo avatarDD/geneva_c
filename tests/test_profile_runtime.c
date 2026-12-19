@@ -29,6 +29,7 @@ static int r_inject(eng_worker *w, const void *pctx, const uint8_t *data, size_t
 
 static const backend rbe = {
     "fake", sizeof(uint32_t), NULL, NULL, NULL, NULL, NULL, r_verdict, r_inject, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    0,
 };
 
 /* A file next to the binary: the test runs from the repository's root.

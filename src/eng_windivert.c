@@ -11,6 +11,11 @@
  * captured packet's address, so they go the same way (outbound or inbound,
  * same interface). Delayed packets are released by the main loop, which the
  * receiver wakes through a loopback UDP socket when it queues one.
+ *
+ * With --ext-workers the receiver instead shards every packet onto the
+ * worker's own queue (engine_shard) and wakes that worker, which runs the
+ * engine under its own lock; every send goes through the handle lock, so a
+ * set_filter swap can never leave a worker on a closed handle.
  */
 #include "engine_int.h"
 
@@ -22,6 +27,7 @@
 
 #include "geneva.h"
 #include "log.h"
+#include "wdq.h"
 
 /* ---- WinDivert 2.x ABI --------------------------------------------------- */
 
@@ -31,19 +37,8 @@
 #define WD_PARAM_QUEUE_SIZE 2
 #define WD_SHUTDOWN_RECV 1
 
-/* WINDIVERT_ADDRESS: 80 bytes. The bitfield word is handled by hand so the
- * layout does not depend on the compiler's bitfield rules. */
-typedef struct {
-    INT64 timestamp;
-    UINT32 bits;
-    UINT32 reserved2;
-    union {
-        struct {
-            UINT32 if_idx, sub_if_idx;
-        } network;
-        UINT8 reserved3[64];
-    } u;
-} wd_address;
+/* The capture address (the WINDIVERT_ADDRESS layout) lives in wdq.h: the
+ * worker queue keeps it verbatim. */
 
 #define WD_OUTBOUND (1u << 17)
 #define WD_IPV6 (1u << 20)
@@ -83,6 +78,8 @@ typedef struct {
     volatile LONG failed; /* the receiver hit an error it cannot recover from */
     DWORD fail_code;
     sock_t wake_rx, wake_tx;
+    wdq *wq;      /* one queue per worker (--ext-workers), NULL without */
+    unsigned nq;
 } wd_state;
 
 #define WD_MAX_PACKET 65575 /* 0xFFFF + an IPv6 header */
@@ -141,35 +138,6 @@ static int load_dll(wd_state *s, sbuf *err)
     return 0;
 }
 
-/* A connected loopback UDP pair: the receiver thread sends a byte to wake
- * the main loop's WSAPoll. */
-static int wake_open(wd_state *s, sbuf *err)
-{
-    struct sockaddr_in a;
-    int alen = sizeof(a);
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    s->wake_rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    s->wake_tx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s->wake_rx == SOCK_INVALID || s->wake_tx == SOCK_INVALID ||
-        bind(s->wake_rx, (struct sockaddr *)&a, sizeof(a)) != 0 ||
-        getsockname(s->wake_rx, (struct sockaddr *)&a, &alen) != 0 ||
-        connect(s->wake_tx, (struct sockaddr *)&a, sizeof(a)) != 0) {
-        sb_printf(err, "wake socket: %s", plat_sock_strerror(plat_sock_err()));
-        return -1;
-    }
-    plat_sock_nonblock(s->wake_rx, 1);
-    plat_sock_nonblock(s->wake_tx, 1);
-    return 0;
-}
-
-static void wake(wd_state *s)
-{
-    char b = 1;
-    send(s->wake_tx, &b, 1, 0); /* a full buffer already means "wake up" */
-}
-
 /* ---- backend ------------------------------------------------------------- */
 
 static int wd_send_pkt(engine *e, const wd_address *orig, const uint8_t *data, size_t len, int exact)
@@ -186,7 +154,15 @@ static int wd_send_pkt(engine *e, const wd_address *orig, const uint8_t *data, s
         else
             a.bits &= ~WD_IPV6;
     }
-    if (!s->send(s->h, data, (UINT)len, &sent, &a)) {
+    /* set_filter swaps the handle: send under hlock, so that a worker
+     * never sends through a handle the swap already shut down */
+    HANDLE h;
+    int ok;
+    plat_mutex_lock(&s->hlock);
+    h = s->h;
+    ok = s->send(h, data, (UINT)len, &sent, &a);
+    plat_mutex_unlock(&s->hlock);
+    if (!ok) {
         if (log_enabled(LOG_DEBUG)) {
             sbuf m;
             sb_init(&m);
@@ -229,6 +205,28 @@ static int wd_be_inject(eng_worker *w, const void *pctx, const uint8_t *data, si
     return wd_send_pkt(w->e, &p->addr, data, len, 1);
 }
 
+/* ---- --ext-workers: one queue per worker (X10a) ---------------------------
+ *
+ * WinDivert has one handle and no kernel queues to split: the receiver
+ * shards every packet (engine_shard) onto one of the workers' queues and
+ * wakes that worker; the worker runs the engine under its own lock. A full
+ * queue lets the packet go on unmodified and counts an overrun (what
+ * NFQUEUE reports as ENOBUFS on Linux). Sends go through the single handle
+ * under hlock (wd_send_pkt), so a set_filter swap can never leave a worker
+ * on a closed handle; only WinDivertRecv stays on the receiver thread.
+ */
+
+/* The driver clamps its queue length (WD_PARAM_QUEUE_LENGTH) to this range;
+ * the workers' own copies keep the same bound, so --queue-maxlen means the
+ * same on both sides (wd_open_handle, the receiver's shard path). */
+#define WD_QUEUE_MIN 32
+#define WD_QUEUE_MAX 16384
+
+static unsigned wd_queue_cap(unsigned maxlen)
+{
+    return maxlen < WD_QUEUE_MIN ? WD_QUEUE_MIN : maxlen > WD_QUEUE_MAX ? WD_QUEUE_MAX : maxlen;
+}
+
 static void receiver(void *arg)
 {
     engine *e = arg;
@@ -267,13 +265,19 @@ static void receiver(void *arg)
             }
             s->fail_code = code;
             InterlockedExchange(&s->failed, 1);
-            wake(s);
+            wdq_wake(&s->wake_tx);
             break;
         }
         /* outbound packets may come with offloaded (unfinished) checksums:
          * complete them, so that copies and exact sends carry valid ones */
         if ((p.addr.bits & WD_ALL_CSUM) != WD_ALL_CSUM)
             s->csum(buf, n, &p.addr, 0);
+        if (e->threaded) { /* shard onto a worker's queue; no e->lock here */
+            wdq *q = &s->wq[engine_shard(buf, n, e->nw)];
+            if (wdq_push(q, &p.addr, buf, n, wd_queue_cap(e->o->queue_maxlen)))
+                wd_send_pkt(e, &p.addr, buf, n, 0); /* the packet goes on unmodified */
+            continue;
+        }
         p.data = buf;
         p.len = n;
         plat_mutex_lock(&e->lock);
@@ -288,11 +292,47 @@ static void receiver(void *arg)
                 if (q->data == buf)
                     q->data = NULL;
             }
-            wake(s);
+            wdq_wake(&s->wake_tx);
         }
         plat_mutex_unlock(&e->lock);
     }
     free(buf);
+}
+
+/* The worker's side (w->lock held): its wake bytes, then its whole queue
+ * through the engine. The bytes are wakeups, not a packet count. */
+static int wd_be_worker_ready(eng_worker *w)
+{
+    wd_state *s = w->e->bs;
+    wdq *q = &s->wq[w->id];
+    char b[64];
+    while (recv(q->wake_rx, b, sizeof(b), 0) > 0)
+        ;
+    w->c.overruns += wdq_take_overruns(q);
+    wdq_item *it;
+    while ((it = wdq_pop(q))) {
+        uint64_t before = w->dl_order;
+        wd_pctx p = {it->addr, it->data, it->len};
+        engine_packet(w, it->data, it->len, (it->addr.bits & WD_OUTBOUND) ? DIR_OUT : DIR_IN, &p);
+        if (w->dl_order != before) {
+            /* a delayed packet keeps the entry's copy in its pctx: null it
+             * out before the entry dies, the delay carries its own bytes
+             * anyway (as the receiver does for its buffer) */
+            for (size_t k = 0; k < w->ndl; k++) {
+                wd_pctx *d = (wd_pctx *)w->dl[k].pctx;
+                if (d->data == it->data)
+                    d->data = NULL;
+            }
+        }
+        free(it->data);
+        free(it);
+    }
+    return 0;
+}
+
+static sock_t wd_be_worker_fd(eng_worker *w)
+{
+    return ((wd_state *)w->e->bs)->wq[w->id].wake_rx;
 }
 
 /* Checks that expr compiles for the network layer. */
@@ -338,7 +378,7 @@ static HANDLE wd_open_handle(engine *e, const char *filter, sbuf *err, int *rc)
         return h;
     }
     {
-        UINT64 qlen = o->queue_maxlen < 32 ? 32 : o->queue_maxlen > 16384 ? 16384 : o->queue_maxlen;
+        UINT64 qlen = wd_queue_cap(o->queue_maxlen);
         if (!s->setparam(h, WD_PARAM_QUEUE_LENGTH, qlen))
             LOGW("engine", "WinDivertSetParam(QUEUE_LENGTH) failed");
         s->setparam(h, WD_PARAM_QUEUE_SIZE, 16u << 20);
@@ -364,8 +404,22 @@ static int wd_be_open(engine *e, sbuf *err)
         return EXIT_USAGE;
     }
     LOGD("engine", "WinDivert filter: %s", s->filter.data);
-    if (load_dll(s, err) < 0 || wake_open(s, err) < 0)
+    if (load_dll(s, err) < 0 || wdq_wake_open(&s->wake_rx, &s->wake_tx, err) < 0)
         return EXIT_FAIL;
+    if (e->threaded) { /* one queue and wake pair per worker */
+        s->nq = e->nw;
+        s->wq = xcalloc(s->nq, sizeof(*s->wq));
+        /* every entry ends up valid: a failed open closes its own pair and
+         * leaves the entry INVALID, and the entries past it are initialised
+         * here, so wdq_close can handle all of them (wdq_init, wdq_close) */
+        for (unsigned i = 0; i < s->nq; i++) {
+            if (wdq_open(&s->wq[i], err) < 0) {
+                for (unsigned j = i + 1; j < s->nq; j++)
+                    wdq_init(&s->wq[j]);
+                return EXIT_FAIL;
+            }
+        }
+    }
     if (o->fw.filter) {
         /* the caller's expression: its own errors, at its own positions */
         int pos = -1;
@@ -450,18 +504,32 @@ static const char *wd_be_filter(engine *e)
 static void wd_be_stop(engine *e)
 {
     wd_state *s = e->bs;
-    if (!s || s->rx == INVALID_HANDLE_VALUE)
+    if (!s)
         return;
-    /* no new packets; the receiver handles the queued ones, then stops */
-    InterlockedExchange(&s->stopping, 1);
-    plat_mutex_lock(&s->hlock);
-    s->shutdown(s->rx, WD_SHUTDOWN_RECV);
-    if (s->rx_next)
-        s->shutdown(s->rx_next, WD_SHUTDOWN_RECV);
-    plat_mutex_unlock(&s->hlock);
-    if (s->thread_on) {
-        plat_thread_join(s->thread);
-        s->thread_on = 0;
+    if (s->rx != INVALID_HANDLE_VALUE) {
+        /* no new packets; the receiver handles the queued ones, then stops */
+        InterlockedExchange(&s->stopping, 1);
+        plat_mutex_lock(&s->hlock);
+        s->shutdown(s->rx, WD_SHUTDOWN_RECV);
+        if (s->rx_next)
+            s->shutdown(s->rx_next, WD_SHUTDOWN_RECV);
+        plat_mutex_unlock(&s->hlock);
+        if (s->thread_on) {
+            plat_thread_join(s->thread);
+            s->thread_on = 0;
+        }
+    }
+    /* the workers' threads have ended: their queued packets go on
+     * unmodified (as nfqueue's do there) */
+    for (unsigned i = 0; i < s->nq; i++) {
+        wdq *q = &s->wq[i];
+        e->w[i].c.overruns += wdq_take_overruns(q);
+        wdq_item *it;
+        while ((it = wdq_pop(q))) {
+            wd_send_pkt(e, &it->addr, it->data, it->len, 0);
+            free(it->data);
+            free(it);
+        }
     }
 }
 
@@ -477,6 +545,9 @@ static void wd_be_close(engine *e)
         if (s->rx_next) /* the receiver died before it moved */
             s->close(s->rx_next);
     }
+    for (unsigned i = 0; i < s->nq; i++)
+        wdq_close(&s->wq[i]); /* stop() sent them; free what a failed run left */
+    free(s->wq);
     sb_free(&s->filter);
     plat_mutex_destroy(&s->hlock);
     if (s->wake_rx != SOCK_INVALID)
@@ -535,9 +606,10 @@ const backend windivert_backend = {
     NULL, /* meta: not yet */
     NULL, /* inject_x: no marks or interfaces, x-action packets go through inject */
     NULL, /* detach: WinDivert keeps a copy, the stack is not held up */
-    NULL, /* worker_fd: one handle (--ext-workers is Linux only for now) */
-    NULL,
+    wd_be_worker_fd,
+    wd_be_worker_ready,
     NULL, /* healthy: no rules to let a connection go past (Linux only) */
+    0,    /* queues: one handle, packets sharded by flow */
 };
 
 #endif

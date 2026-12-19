@@ -265,6 +265,7 @@ static void s_healthy(eng_worker *w, const void *pctx) { slog.healthy++; }
 static const backend sbe = {
     "fake", sizeof(uint32_t), NULL, NULL, NULL, NULL, NULL, s_verdict, s_inject, 0, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, s_healthy,
+    0,
 };
 
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }

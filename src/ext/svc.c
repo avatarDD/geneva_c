@@ -752,11 +752,8 @@ int xsvc_workers(const args_t *a, uint16_t queue, int windows, unsigned ncpu, un
         }
         n = (unsigned)v;
     }
-    if (n > 1 && windows) {
-        sb_puts(err, "--ext-workers: Linux only for now");
-        return -1;
-    }
-    if ((unsigned)queue + n - 1 > 65535) {
+    /* Windows: the workers share the one WinDivert handle, no queue range */
+    if (!windows && (unsigned)queue + n - 1 > 65535) {
         sb_printf(err, "--ext-workers %u: the queues %u..%u go past 65535", n, queue, (unsigned)queue + n - 1);
         return -1;
     }
