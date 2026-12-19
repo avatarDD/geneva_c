@@ -112,7 +112,7 @@ static int check_oob(const xact *a, sbuf *err)
 {
     const char *c = xa_raw(a, "char"), *u = xa_raw(a, "urp");
     xmarker m;
-    if (xa_has(a, "char") && (!c || strlen(c) != 1) && !(c && xa_is_prefixed(c))) {
+    if (xa_has(a, "char") && (!c || strlen(xa_skip_escape(c)) != 1) && !(c && xa_is_prefixed(c))) {
         sb_puts(err, "xoob: char must be exactly one character");
         return -1;
     }

@@ -184,6 +184,7 @@ TEST(xseq_parse)
     static const char *const ok[] = {
         "[TCP:flags:S]-xoob-| \\/",
         "[FLOW:n:1-]-xoob{urp=e;char=X}-| \\/",
+        "[FLOW:n:1-]-xoob{urp=e;char=\\#}-| \\/",
         "[FLOW:n:1-]-xoob{urp=midsld;byte=255;ttl=3}-| \\/",
         "[FLOW:n:1-]-xtlsrec{pos=sniext+1}-| \\/",
         "[FLOW:n:1-]-xtlsrec-| \\/",
@@ -192,6 +193,7 @@ TEST(xseq_parse)
     static const char *const bad[] = {
         "[FLOW:n:1-]-xoob{urp=x+}-| \\/",
         "[FLOW:n:1-]-xoob{char=XY}-| \\/",
+        "[FLOW:n:1-]-xoob{char=\\#x}-| \\/",
         "[FLOW:n:1-]-xoob{byte=256}-| \\/",
         "[FLOW:n:1-]-xoob{payload=all}-| \\/",
         "\\/ [FLOW:n:1-]-xoob-|",
@@ -386,6 +388,10 @@ TEST(xseq_oob)
         memcpy(w, m, ml);
         w[ml] = 'X';
         flow("[FLOW:n:1-]-xoob{urp=e;char=X}-| \\/", isns[i], (const uint8_t *)m, ml, w, ml + 1, (uint32_t)ml, 1,
+             (unsigned)ml + 1);
+        /* the same byte written escaped: "\#" is one character, '#' */
+        w[ml] = '#';
+        flow("[FLOW:n:1-]-xoob{urp=e;char=\\#}-| \\/", isns[i], (const uint8_t *)m, ml, w, ml + 1, (uint32_t)ml, 1,
              (unsigned)ml + 1);
         /* a marker: before the host's second byte */
         memcpy(w, m, 23);
