@@ -311,30 +311,127 @@ static uint32_t shard_endpoint(const uint8_t *addr, size_t alen, uint16_t port)
     return shard_hash(b, alen + 2);
 }
 
+/* parse_l4's port rule, for the fields the hash uses: TCP/UDP, not a
+ * fragment continuation, the header bytes present. The ports land in
+ * *sport and *dport, and *has_ports says whether they were taken. */
+static void shard_ports(uint8_t proto, const uint8_t *b, size_t n, int is_fragment, int *has_ports,
+                        uint16_t *sport, uint16_t *dport)
+{
+    if (is_fragment || (proto != 6 && proto != 17))
+        return;
+    if (proto == 6) {
+        if (n < 20)
+            return;
+        unsigned dofs = b[12] >> 4;
+        if (dofs < 5 || (size_t)dofs * 4 > n)
+            return;
+    } else if (n < 8) {
+        return;
+    }
+    *has_ports = 1;
+    *sport = (uint16_t)((b[0] << 8) | b[1]);
+    *dport = (uint16_t)((b[2] << 8) | b[3]);
+}
+
+/* The shard tuple: the endpoints, plus the ports when the packet carries a
+ * parseable L4 header. A light walk of the headers only: the worker parses
+ * the packet in full itself, so sharding must not pay for a gpkt and a copy
+ * of every packet (X10a). Mirrors pkt_parse for exactly the fields the hash
+ * reads: when the parse succeeds, the address family, the endpoints and the
+ * ports (TCP/UDP, not a continuation, header present). Returns 0 when the
+ * packet is not IP at all. */
+static int shard_tuple(const uint8_t *d, size_t len, uint8_t *src, uint8_t *dst, int *ipver,
+                       uint16_t *sport, uint16_t *dport, int *has_ports)
+{
+    *sport = *dport = 0;
+    *has_ports = 0;
+    if (len == 0 || len > PKT_MAX)
+        return 0;
+    if ((d[0] >> 4) == 4) {
+        size_t hl, end;
+        uint16_t iplen, frag;
+        if (len < 20)
+            return 0;
+        hl = (size_t)(d[0] & 15) * 4;
+        if ((d[0] & 15) < 5 || hl > len)
+            return 0;
+        *ipver = 4;
+        iplen = (uint16_t)((d[2] << 8) | d[3]);
+        frag = (uint16_t)((d[6] << 8) | d[7]) & 0x1fff;
+        memcpy(src, d + 12, 4);
+        memcpy(dst, d + 16, 4);
+        end = (iplen >= hl && iplen <= len) ? iplen : len;
+        shard_ports(d[9], d + hl, end - hl, frag != 0, has_ports, sport, dport);
+        return 1;
+    }
+    if ((d[0] >> 4) != 6)
+        return 0;
+    if (len < 40)
+        return 0;
+    *ipver = 6;
+    {
+        size_t off = 40, end;
+        uint16_t plen = (uint16_t)((d[4] << 8) | d[5]);
+        uint8_t nh = d[6];
+        int is_fragment = 0;
+        end = (plen && 40 + (size_t)plen <= len) ? 40 + (size_t)plen : len;
+        for (;;) {
+            size_t hlen;
+            if (nh == 0 || nh == 43 || nh == 60) {
+                if (off + 8 > end)
+                    break;
+                hlen = ((size_t)d[off + 1] + 1) * 8;
+            } else if (nh == 51) {
+                if (off + 8 > end)
+                    break;
+                hlen = ((size_t)d[off + 1] + 2) * 4;
+            } else if (nh == 44) {
+                if (off + 8 > end)
+                    break;
+                hlen = 8;
+                if ((uint16_t)((d[off + 2] << 8) | d[off + 3]) >> 3)
+                    is_fragment = 1;
+            } else {
+                break;
+            }
+            if (off + hlen > end)
+                break;
+            nh = d[off];
+            off += hlen;
+            if (is_fragment)
+                break;
+        }
+        memcpy(src, d + 8, 16);
+        memcpy(dst, d + 24, 16);
+        shard_ports(nh, d + off, end - off, is_fragment, has_ports, sport, dport);
+        return 1;
+    }
+}
+
 unsigned engine_shard(const uint8_t *data, size_t len, unsigned n)
 {
-    gpkt *p;
-    size_t alen;
+    uint8_t src[16], dst[16];
+    uint16_t sport = 0, dport = 0;
+    int ipver = 4, has_ports = 0; /* set by shard_tuple on success */
     uint32_t a, b;
+    size_t alen;
 
     if (n <= 1)
         return 0;
-    p = pkt_parse(data, len);
-    if (!p)
+    if (!shard_tuple(data, len, src, dst, &ipver, &sport, &dport, &has_ports))
         return 0;
     /* XOR of the two endpoints: swapping them (the other direction of the
      * same connection) changes nothing, so both directions land on the same
      * worker. */
-    alen = p->ipver == 6 ? 16 : 4;
-    if (p->l4 == LAYER_TCP || p->l4 == LAYER_UDP) {
-        a = shard_endpoint(p->src, alen, p->sport);
-        b = shard_endpoint(p->dst, alen, p->dport);
+    alen = ipver == 6 ? 16 : 4;
+    if (has_ports) {
+        a = shard_endpoint(src, alen, sport);
+        b = shard_endpoint(dst, alen, dport);
     } else {
         /* ICMP, a fragment without ports, anything else: addresses only */
-        a = shard_endpoint(p->src, alen, 0);
-        b = shard_endpoint(p->dst, alen, 0);
+        a = shard_endpoint(src, alen, 0);
+        b = shard_endpoint(dst, alen, 0);
     }
-    pkt_free(p);
     return (unsigned)((a ^ b) % n);
 }
 
