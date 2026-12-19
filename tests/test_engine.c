@@ -8,6 +8,7 @@
 #include "args.h"
 #include "engine_int.h"
 #include "ext_opt.h"
+#include "pkt.h"
 #include "strategy.h"
 #include "test.h"
 #include "util.h"
@@ -288,6 +289,218 @@ static void test_shard(void)
     CHECK(ndist == 8); /* the 32 ports land on every shard: the hash is well mixed */
 }
 
+/* ---- the light parse against the real parser ------------------------------- */
+
+/* A frozen copy of engine.c's helpers: the corpus pins engine_shard's light
+ * header walk against pkt_parse, so a drift between the two shows up as a
+ * failing index instead of a wrong shard on a router. */
+static uint32_t ref_shard_hash(const uint8_t *b, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+static uint32_t ref_shard_endpoint(const uint8_t *addr, size_t alen, uint16_t port)
+{
+    uint8_t b[18];
+    memcpy(b, addr, alen);
+    b[alen] = (uint8_t)(port >> 8);
+    b[alen + 1] = (uint8_t)port;
+    return ref_shard_hash(b, alen + 2);
+}
+
+static unsigned shard_ref(const uint8_t *data, size_t len, unsigned n)
+{
+    gpkt *p;
+    size_t alen;
+    uint32_t a, b;
+
+    if (n <= 1)
+        return 0;
+    p = pkt_parse(data, len);
+    if (!p)
+        return 0;
+    alen = p->ipver == 6 ? 16 : 4;
+    if (p->l4 == LAYER_TCP || p->l4 == LAYER_UDP) {
+        a = ref_shard_endpoint(p->src, alen, p->sport);
+        b = ref_shard_endpoint(p->dst, alen, p->dport);
+    } else {
+        a = ref_shard_endpoint(p->src, alen, 0);
+        b = ref_shard_endpoint(p->dst, alen, 0);
+    }
+    pkt_free(p);
+    return (unsigned)((a ^ b) % n);
+}
+
+#define CHECK_SHARD(buf, len) \
+    do { \
+        CHECK_INT(engine_shard(buf, len, 8), (int)shard_ref(buf, len, 8)); \
+        CHECK_INT(engine_shard(buf, len, 1), 0); \
+    } while (0)
+
+/* IPv4 with options (ihl 6): the ports sit past the extended header. */
+static size_t mk_v4_opts_tcp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 44);
+    out[0] = 0x46;
+    put16(out + 2, 44);
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 24, 40000);
+    put16(out + 26, 80);
+    out[36] = 0x50; /* data offset 5 */
+    return 44;
+}
+
+/* IPv4 TCP truncated before the L4 header is complete: no ports. */
+static size_t mk_v4_trunc(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 32);
+    out[0] = 0x45;
+    put16(out + 2, 44); /* claims more than the buffer holds */
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 32; /* end clamps to len, n = 12 < 20 */
+}
+
+/* IPv4 TCP claiming data offset 4: the header is short, no ports. */
+static size_t mk_v4_dofs4(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 40);
+    out[0] = 0x45;
+    put16(out + 2, 40);
+    out[8] = 64;
+    out[9] = 6;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    out[32] = 0x40; /* data offset 4 */
+    return 40;
+}
+
+/* IPv4 GRE: a protocol without ports. */
+static size_t mk_v4_gre(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    out[8] = 64;
+    out[9] = 47;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    return 28;
+}
+
+/* IPv4 first fragment (MF, offset 0) carrying UDP ports. */
+static size_t mk_v4_frag0(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 28);
+    out[0] = 0x45;
+    put16(out + 2, 28);
+    put16(out + 6, 0x2000); /* MF, offset 0: not a continuation */
+    out[8] = 64;
+    out[9] = 17;
+    memcpy(out + 12, src, 4);
+    memcpy(out + 16, dst, 4);
+    put16(out + 20, 40000);
+    put16(out + 22, 80);
+    return 28;
+}
+
+/* IPv6 with a hop-by-hop header and a fragment header: the continuation is
+ * marked, so no ports even though a TCP header follows. */
+static size_t mk_v6_ext_frag(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 76);
+    out[0] = 0x60;
+    put16(out + 4, 36); /* payload: hbh 8 + frag 8 + TCP 20 */
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[40] = 44; /* next: fragment header */
+    out[41] = 0;  /* hbh length 8 */
+    out[48] = 6;  /* next: TCP */
+    put16(out + 50, 0x20); /* fragment residue: a continuation */
+    put16(out + 56, 40000);
+    put16(out + 58, 80);
+    out[68] = 0x50; /* data offset 5 */
+    return 76;
+}
+
+/* IPv6 truncated before the L4 header is complete: no ports. */
+static size_t mk_v6_trunc(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 48);
+    out[0] = 0x60;
+    put16(out + 4, 28); /* payload longer than the buffer holds */
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[6] = 6;
+    return 48; /* end clamps to len, n = 8 < 20 */
+}
+
+/* IPv6 ICMPv6: a protocol without ports. */
+static size_t mk_v6_icmp(uint8_t *out, const uint8_t *src, const uint8_t *dst)
+{
+    memset(out, 0, 60);
+    out[0] = 0x60;
+    put16(out + 4, 20);
+    memcpy(out + 8, src, 16);
+    memcpy(out + 24, dst, 16);
+    out[6] = 58;
+    return 60;
+}
+
+static void test_shard_corpus(void)
+{
+    uint8_t a4[4] = { 10, 0, 0, 1 }, b4[4] = { 10, 0, 0, 2 };
+    uint8_t a6[16], b6[16];
+    uint8_t fwd[128], rev[128];
+    size_t nf, nr;
+
+    t_current = "engine shard: the light parse matches pkt_parse";
+    memset(a6, 0, sizeof(a6));
+    a6[15] = 1;
+    memset(b6, 0, sizeof(b6));
+    b6[15] = 2;
+
+    nf = mk_v4_tcp(fwd, a4, b4, 40000, 80);
+    CHECK_SHARD(fwd, nf);
+    nr = mk_v4_tcp(rev, b4, a4, 80, 40000);
+    CHECK_SHARD(rev, nr);
+    nf = mk_v4_opts_tcp(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_trunc(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_dofs4(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_gre(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_frag0(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_frag(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v4_icmp(fwd, a4, b4);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_tcp(fwd, a6, b6, 40000, 80);
+    CHECK_SHARD(fwd, nf);
+    nr = mk_v6_tcp(rev, b6, a6, 80, 40000);
+    CHECK_SHARD(rev, nr);
+    nf = mk_v6_ext_frag(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_trunc(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    nf = mk_v6_icmp(fwd, a6, b6);
+    CHECK_SHARD(fwd, nf);
+    CHECK_SHARD((const uint8_t *)"\x45\x00", 2);     /* too short */
+    CHECK_SHARD(fwd, 0);                             /* empty */
+    CHECK_SHARD((const uint8_t *)"\x50\x00\x00", 3); /* not IP */
+}
+
 /* ---- --ext-workers: engine_run with worker threads ------------------------ */
 
 #if GENEVA_EXT
@@ -566,6 +779,7 @@ void suite_engine(void)
 {
     test_worker_path();
     test_shard();
+    test_shard_corpus();
     test_threads("engine workers: threads", NULL, 1);
     test_threads_fail();
 #if GENEVA_EXT
