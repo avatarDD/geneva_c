@@ -77,8 +77,38 @@ static void test_close_frees(void)
     wdq_close(&q); /* no pop: the entries must be freed */
 }
 
+static void test_close_unopened(void)
+{
+    wdq q;
+    t_current = "wdq: an initialised but never opened entry closes safely";
+    memset(&q, 0, sizeof(q));
+    wdq_init(&q);
+    wdq_close(&q); /* no open: the sockets are INVALID, the lock real */
+}
+
+static void test_cap_zero(void)
+{
+    wdq q;
+    sbuf err;
+    uint8_t p = 1;
+    wd_address a;
+    t_current = "wdq: a cap of zero overflows at once";
+    memset(&q, 0, sizeof(q));
+    sb_init(&err);
+    CHECK_INT(wdq_open(&q, &err), 0);
+    sb_free(&err);
+    memset(&a, 0, sizeof(a));
+    a.bits = 1;
+    CHECK_INT(wdq_push(&q, &a, &p, 1, 0), 1); /* cnt >= 0 always */
+    CHECK_INT(wdq_take_overruns(&q), 1);
+    CHECK(wdq_pop(&q) == NULL);
+    wdq_close(&q);
+}
+
 void suite_wdq(void)
 {
     test_queue();
     test_close_frees();
+    test_close_unopened();
+    test_cap_zero();
 }

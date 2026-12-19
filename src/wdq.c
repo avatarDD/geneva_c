@@ -38,12 +38,17 @@ void wdq_wake(sock_t *tx)
     send(*tx, &b, 1, 0); /* a full buffer already means "wake up" */
 }
 
-int wdq_open(wdq *q, sbuf *err)
+void wdq_init(wdq *q)
 {
     q->head = q->tail = NULL;
     q->cnt = q->qover = 0;
     q->wake_rx = q->wake_tx = SOCK_INVALID;
     plat_mutex_init(&q->qlock);
+}
+
+int wdq_open(wdq *q, sbuf *err)
+{
+    wdq_init(q);
     return wdq_wake_open(&q->wake_rx, &q->wake_tx, err);
 }
 
@@ -71,8 +76,8 @@ int wdq_push(wdq *q, const wd_address *addr, const uint8_t *data, size_t len, un
     wdq_item *it;
     plat_mutex_lock(&q->qlock);
     if (q->cnt >= cap) {
+        q->qover++; /* under qlock, like every other access */
         plat_mutex_unlock(&q->qlock);
-        q->qover++;
         return 1;
     }
     it = xmalloc(sizeof(*it));

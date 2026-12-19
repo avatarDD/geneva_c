@@ -49,9 +49,12 @@ int wdq_wake_open(sock_t *rx, sock_t *tx, sbuf *err);
 /* One byte to the poll; a full buffer already means "wake up". */
 void wdq_wake(sock_t *tx);
 
-/* Opens the queue's wake pair. The queue must be zeroed or empty: every
- * field is valid before the first fallible step, so a failed open still lets
- * the caller close and destroy all of them. */
+/* Makes every field valid: empty queue, sockets INVALID, lock initialised.
+ * Call it for every entry before any open can fail, so a failed run can
+ * still close and destroy all of them. */
+void wdq_init(wdq *q);
+/* Initialises the entry and opens its wake pair. On failure the pair is
+ * closed and left INVALID; the entry stays valid for wdq_close. */
 int wdq_open(wdq *q, sbuf *err);
 /* Frees the entries, closes the pair, destroys the lock. */
 void wdq_close(wdq *q);

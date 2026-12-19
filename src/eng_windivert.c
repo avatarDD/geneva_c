@@ -410,8 +410,10 @@ static int wd_be_open(engine *e, sbuf *err)
     if (e->threaded) { /* one queue and wake pair per worker */
         s->nq = e->nw;
         s->wq = xcalloc(s->nq, sizeof(*s->wq));
-        /* wdq_open makes every field valid before the fallible step, so a
-         * failed open still lets wd_be_close handle all of them */
+        /* every entry is valid before any open can fail: the entries past
+         * the failure were never opened but must still be closeable */
+        for (unsigned i = 0; i < s->nq; i++)
+            wdq_init(&s->wq[i]);
         for (unsigned i = 0; i < s->nq; i++)
             if (wdq_open(&s->wq[i], err) < 0)
                 return EXIT_FAIL;
