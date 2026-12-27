@@ -312,6 +312,17 @@ for FW in $FIREWALLS; do
     check "a SYN with 2 bytes of data" '[ $(grep "10.77.0.1.* > 10.77.0.2.$PORT: Flags \[S\]" "$WORK/cap.txt" | grep -Ec "length 2(:|$)") -ge 1 ]'
     check "the SYN window rewritten" '[ $(grep "10.77.0.1.* > 10.77.0.2.$PORT: Flags \[S\]" "$WORK/cap.txt" | grep -c "win 1000,") -ge 1 ]'
 
+    # the scale=0 makes the delta the flow's own scale (>= 1: Linux always
+    # sends a window scale option), so the growth does not depend on the
+    # client kernel's value
+    start_case "xwssizefixer: the window shrinks, then grows back" "$FW" '[TCP:dport:'"$PORT"']-xwssizefixer{wsize=1000;scale=0}-| \/' 10.77.0.2 --ext
+    exchange && ok "exchange works" || bad "exchange failed"
+    stop_case
+    check "the SYN window rewritten" '[ $(grep "10.77.0.1.* > 10.77.0.2.$PORT: Flags \[S\]" "$WORK/cap.txt" | grep -c "win 1000,") -ge 1 ]'
+    check "the payload packet still has the small window" '[ $(grep "10.77.0.1.* > 10.77.0.2.$PORT: Flags \[P.\]" "$WORK/cap.txt" | grep -c "win 1000,") -ge 1 ]'
+    check "forced cutoff on the payload" 'grep -q "xwssizefixer: forced cutoff" "$WORK/eng.log"'
+    check "the window grew back on the wire" 'w=$(sed -n "s/.*xwssizefixer: fix winsize from [0-9]* to \([0-9]*\) scale_delta.*/\1/p" "$WORK/eng.log" | head -1); [ -n "$w" ] && grep -q "10.77.0.1.* > 10.77.0.2.$PORT: Flags \[[^S]*\], .*win $w," "$WORK/cap.txt"'
+
     start_case "xlog + xrst" "$FW" '[TCP:flags:PA]-xlog{msg=seen}(xrst{payload=all;badsum},)-| \/' 10.77.0.2 --ext
     exchange && ok "exchange works" || bad "exchange failed"
     stop_case

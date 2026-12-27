@@ -17,6 +17,10 @@
   тот же, что у драйвера (32–16384). `test_threads` в `tests/test_engine.c`
   кросс-платформенный (loopback UDP-пары вместо пайпов); в smoke
   `tests/windows/smoke.ps1` — секция X10a (`--ext-workers 4`).
+- `xwssizefixer` (X5b, `wssize_fixer` zapret2 v1.0.9): как `xwssize`
+  (окно и масштаб до отсечки), затем окно пакетов растёт обратно на
+  потерянный масштаб; отсечка по `forced_cutoff` или позиции `cutoff`
+  (`docs/EXT.md`, X5b; `docs/PARITY.md`, G11a).
 
 ## v2.0.5
 

@@ -31,7 +31,7 @@ geneva run --ext -s '...'
 | X3 | conntrack, позиции и диапазоны zapret2, триггеры `FLOW:` и `META:`, отсечка деревьев на поток | ниже |
 | X4 | распознавание L7 как в zapret2, сборка ClientHello из нескольких пакетов, имя хоста, триггеры `L7:`, маркеры позиций | ниже |
 | X5a | x-действия по функциям zapret2: `xfake`, `xsplit`, `xdisorder`, `xtcpseg`, `xhostfake`, `xfakedsplit`, `xfakeddisorder`, `xsend`, `xmod`; общие аргументы (fooling, ipfrag, repeats…), блобы, `tls_mod` | ниже |
-| X5b | остальные функции zapret2: `xsynacksplit`, `xsynack`, `xwsize`, `xwssize`, `xsyndata`, `xrst`, `xhttp`, `xudplen`, `xdhtdn`, `xtlsclone`, `xtag`, `xlog`, `xpcap`; состояние пакета (блобы `xtlsclone`, метка `xtag`) | ниже |
+| X5b | остальные функции zapret2: `xsynacksplit`, `xsynack`, `xwsize`, `xwssize`, `xwssizefixer`, `xsyndata`, `xrst`, `xhttp`, `xudplen`, `xdhtdn`, `xtlsclone`, `xtag`, `xlog`, `xpcap`; состояние пакета (блобы `xtlsclone`, метка `xtag`) | ниже |
 | X5c | комбинаторы `xwhen`, `xstop`, `xrepeat`, `xcutoff` (оркестраторы zapret2) с условиями zapret2 и триггерными выражениями; обход цензоров 14, 15, 18–20 и сверка пакетов с nfqws2 в e2e | ниже |
 | X6a | профили zapret2 (`--new`, `--name`, `--skip`, `--template`, `--import`), фильтры `--filter-l3/tcp/udp/icmp/ipp/l7/mark`, файл профилей `--ext-profile`, повторный поиск профиля по L7, перехват ICMP и других IP-протоколов | ниже |
 | X6b | списки профилей: `--hostlist*` (имена хостов с поддоменами, `^`, `!`), `--ipset*` (подсети IPv4/IPv6), gzip, перечитывание по изменению файла, SIGHUP и `reload_lists`; повторный поиск профиля по имени хоста | ниже |
@@ -382,6 +382,7 @@ raw-сокетом. На Windows метки и интерфейса нет.
 | `xsynack` | `synack` | — | то же | нет |
 | `xwsize` | `wsize` | `wsize=N`, `scale=N` | — | да |
 | `xwssize` | `wssize` | `wsize`, `scale`, `forced_cutoff=СПИСОК` | — | да |
+| `xwssizefixer` | `wssize_fixer` | `wsize`, `scale`, `forced_cutoff=СПИСОК`, `cutoff=ПОЗИЦИЯ` | — | да |
 | `xsyndata` | `syndata` | `blob` (16 нулей), `tlsmod` | fooling, `badsum`, `repeats`, `fwmark`, `ifout`, ipfrag | нет |
 | `xrst` | `rst` | `rstack` | все | нет |
 | `xhttp` | `http_domcase`, `http_hostcase`, `http_methodeol`, `http_unixeol` | флаги `domcase`, `methodeol`, `unixeol`, `hostcase[=ЧЕТЫРЕ]` (`host`) | — | да |
@@ -397,7 +398,14 @@ raw-сокетом. На Windows метки и интерфейса нет.
 SYN шлёт его копию с ACK. `xwsize` на SYN,ACK ставит окно и уменьшает
 (никогда не увеличивает) масштаб окна; `xwssize` делает то же со всеми
 пакетами направления, пока не уйдёт первый payload (или payload из
-`forced_cutoff`). `xsyndata` шлёт вместо SYN его копию с данными блоба.
+`forced_cutoff`). `xwssizefixer` делает то же, что `xwssize`, и после
+отсечки растит окно пакетов обратно на потерянный масштаб: `scale=N`
+уменьшает масштаб окна (никогда не увеличивает), отсечка — первый payload
+(или из `forced_cutoff`) либо достижение позиции `cutoff` (позиция
+zapret2 по счётчикам стороны пакета); окно каждого
+следующего пакета умножается на 2^Δ, где Δ — разница масштаба потока и
+`scale` (не выше 65535). `xsyndata` шлёт вместо SYN его копию с данными
+блоба.
 `xrst` перед пакетом шлёт его копию без данных с RST (`rstack` — RST,ACK);
 IP ID по умолчанию не меняет. `xhttp` правит HTTP-запрос: регистр имени
 хоста через букву (`domcase`), написание заголовка `Host` (`hostcase`),
@@ -447,11 +455,16 @@ IP ID по умолчанию не меняет. `xhttp` правит HTTP-за�
 - `xsynacksplit`, `xsynack`, `xsyndata`, `xrst` шлют копии и потому, как
   `xsend`, только в исходящем лесу (`rst` у zapret2 по умолчанию в обе
   стороны). `xwsize` и правки пакета (`xhttp`, `xudplen`, `xdhtdn`,
-  `xwssize`) можно и во входящем лесу.
-- Отсечка экземпляра (`instance_cutoff`): у `xwsize`, `xwssize`, `xsynack`,
-  `xsynacksplit`, `xsyndata` — на потоке, как в zapret2 (после неё действие
-  пропускает пакеты потока как есть); у остальных отсечка лишь экономит
-  время zapret2 и не нужна.
+  `xwssize`, `xwssizefixer`) можно и во входящем лесу.
+- Отсечка экземпляра (`instance_cutoff`): у `xwsize`, `xwssize`,
+  `xwssizefixer`, `xsynack`, `xsynacksplit`, `xsyndata` — на потоке, как в
+  zapret2 (после неё действие пропускает пакеты потока как есть); у
+  остальных отсечка лишь экономит время zapret2 и не нужна.
+- `xwssizefixer` не имеет аргумента `dir` и отсечки противоположного
+  направления (`direction_cutoff_opposite` у zapret2): направление задаёт
+  лес, в котором стоит действие. Невалидная позиция в обычном `cutoff` —
+  ошибка разбора (у zapret2 — ошибка во время работы); позиция
+  целочисленная.
 - `pass`, `pktdebug`, `argdebug`, `posdebug` — одно `xlog`; дамп всей
   таблицы `desync` и аргументов заменён полями события.
 - `xpcap` пишет пакет в его состоянии в этом месте дерева, а не исходный
