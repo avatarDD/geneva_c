@@ -18,7 +18,8 @@
 
 static const xa_kind *const kinds[] = {
     &xa_send,     &xa_mod,    &xa_fake,  &xa_split,  &xa_disorder, &xa_tcpseg,  &xa_hostfake,
-    &xa_fakedsplit, &xa_fakeddisorder, &xa_synacksplit, &xa_synack, &xa_wsize, &xa_wssize, &xa_syndata,
+    &xa_fakedsplit, &xa_fakeddisorder, &xa_synacksplit, &xa_synack, &xa_wsize, &xa_wssize, &xa_wssizefixer,
+    &xa_syndata,
     &xa_rst,      &xa_http,   &xa_tlsclone, &xa_udplen, &xa_dhtdn, &xa_xlog,  &xa_tag,     &xa_pcap,
     &xa_when,     &xa_stop,   &xa_repeat, &xa_cutoffk, &xa_oob,    &xa_tlsrec, &xa_drip,
     &xa_wgobfs,   &xa_ippxor, &xa_udp2icmp, &xa_synhide,
@@ -831,12 +832,21 @@ static const char *op_name(const void *x) { return ((const xact *)x)->kind->name
 
 /* ---- per-flow state ----------------------------------------------------------------- */
 
-enum { XF_REPLAY_DROP = 1, XF_ATTL4 = 2, XF_ATTL6 = 4, XF_CUT = 8 };
+enum {
+    XF_REPLAY_DROP = 1,
+    XF_ATTL4 = 2,
+    XF_ATTL6 = 4,
+    XF_CUT = 8,
+    XF_WFIX_INIT = 16, /* xwssizefixer: the shift was computed (wfix) */
+    XF_WFIX_CUT = 32,  /* xwssizefixer: the fixer runs to the end of the TCP */
+    XF_WFIX_DONE = 64, /* xwssizefixer: the cutoff position was consumed */
+};
 
 typedef struct {
     const void *inst;
     uint8_t flags;
     uint8_t attl4, attl6;
+    uint8_t wfix; /* xwssizefixer: the window scale shift */
 } xa_slot;
 
 #define XA_SLOTS 16
@@ -952,6 +962,49 @@ int xa_is_cut(xrun *r)
 {
     xa_slot *s = r->f ? slot(r) : NULL;
     return s && (s->flags & XF_CUT);
+}
+
+int xa_wfix_delta(xrun *r, int has_scale, int64_t scale_arg)
+{
+    xa_slot *s = r->f ? slot(r) : NULL;
+    int direct;
+    if (!s)
+        return 0;
+    if (!(s->flags & XF_WFIX_INIT)) {
+        direct = r->c && r->c->reverse ? r->f->server.scale : r->f->client.scale;
+        if (direct > 14)
+            direct = 14; /* RFC 7323 limit, as conntrack clamps it */
+        if (has_scale && scale_arg >= 0 && scale_arg < direct)
+            s->wfix = (uint8_t)(direct - (int)scale_arg);
+        s->flags |= XF_WFIX_INIT;
+    }
+    return s->wfix;
+}
+
+int xa_wfix_active(xrun *r)
+{
+    xa_slot *s = r->f ? slot(r) : NULL;
+    return s && (s->flags & XF_WFIX_CUT);
+}
+
+void xa_wfix_start(xrun *r)
+{
+    xa_slot *s = r->f ? slot(r) : NULL;
+    if (s)
+        s->flags |= XF_WFIX_CUT;
+}
+
+int xa_wfix_pending(xrun *r)
+{
+    xa_slot *s = r->f ? slot(r) : NULL;
+    return s && !(s->flags & XF_WFIX_DONE);
+}
+
+void xa_wfix_done(xrun *r)
+{
+    xa_slot *s = r->f ? slot(r) : NULL;
+    if (s)
+        s->flags |= XF_WFIX_DONE;
 }
 
 /* ---- fooling ---------------------------------------------------------------------- */

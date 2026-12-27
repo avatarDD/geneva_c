@@ -57,6 +57,7 @@ static const gkind gkinds[] = {
     {"xsyndata", 1, 0, 1, 0, 0, 1, 1, ""},
     {"xsynack", 1, 0, 1, 0, 0, 1, 1, ""},
     {"xwssize", 1, 0, 1, 0, 0, 0, 1, "wsize;scale"},
+    {"xwssizefixer", 1, 0, 1, 0, 0, 0, 1, "wsize;scale;forced_cutoff;cutoff"},
     {"xwsize", 1, 0, 0, 1, 1, 0, 1, "wsize;scale"},
     {"xsynacksplit", 1, 0, 0, 0, 1, 0, 1, "mode"},
     {"xhttp", 1, 0, 1, 0, 0, 0, 1, "hostcase"},
@@ -501,6 +502,9 @@ static int gen_value(const char *kind, const char *key, const strat_xgen *g, sbu
     } else if (!strcmp(key, "forced_cutoff")) {
         static const char *const fc[] = {"tls_client_hello", "http_req", "known", "tls_client_hello,http_req"};
         sb_puts(v, PICK(fc));
+    } else if (!strcmp(key, "cutoff")) {
+        static const char *const c[] = {"n1", "n3", "d1", "b10", "b100", "s50", "p100", "a", "x"};
+        sb_puts(v, PICK(c));
     } else if (!strcmp(key, "pos")) {
         if (!strcmp(kind, "xtcpseg")) {
             if (rng_chance(0.5))

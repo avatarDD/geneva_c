@@ -74,6 +74,14 @@ bad:
     return -1;
 }
 
+int xpos_parse(const char *s, xpos *p)
+{
+    const char *q = s;
+    if (pos_parse(&q, 0, p) < 0 || *q)
+        return -1;
+    return 0;
+}
+
 static void pos_print(const xpos *p, sbuf *out)
 {
     if (p->mode == 'a' || p->mode == 'x')
@@ -111,14 +119,16 @@ uint64_t xpos_get(const xside_view *v, char mode)
 
 static int overflow(const xside_view *v, char mode) { return (mode == 's' || mode == 'p') && v && v->over2g; }
 
-static int check_from(const xside_view *v, const xrange *r)
+int xpos_check_from(const xside_view *v, const xpos *p)
 {
-    if (r->from.mode == 'x' || overflow(v, r->from.mode))
+    if (p->mode == 'x' || overflow(v, p->mode))
         return 0;
-    if (r->from.mode == 'a')
+    if (p->mode == 'a')
         return 1;
-    return v && xpos_get(v, r->from.mode) >= r->from.pos;
+    return v && xpos_get(v, p->mode) >= p->pos;
 }
+
+static int check_from(const xside_view *v, const xrange *r) { return xpos_check_from(v, &r->from); }
 
 static int check_to(const xside_view *v, const xrange *r)
 {

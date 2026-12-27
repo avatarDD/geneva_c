@@ -269,6 +269,7 @@ static const char *const ext_strategies[] = {
     "[TCP:flags:PA]-xrst{ttl=2}-| \\/",
     "[TCP:flags:SA]-xsynacksplit-| \\/",
     "\\/ [TCP:flags:SA]-xwssize{wsize=1;scale=6;forced_cutoff=http_req,tls_client_hello}-|",
+    "[TCP:dport:443]-xwssizefixer{wsize=1;scale=2;forced_cutoff=http_req;cutoff=n2}-| \\/",
     "[UDP:dport:443]-xfake{blob=fake_default_quic;repeats=2}-| \\/",
     "[UDP:dport:443]-xudplen{increment=2}-| \\/",
     "[UDP:dport:6881]-xdhtdn-| \\/",

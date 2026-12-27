@@ -66,6 +66,8 @@ TEST(z2x_lines)
     /* no --payload: all; tls_mod, the wssize before */
     CHECK_STR(xl("--lua-desync=wssize:wsize=1:scale=6 --lua-desync=syndata:blob=fake_default_tls:tls_mod=rnd,dupsid"),
               "[FLOW:n:a]-xwssize{wsize=1;scale=6}(xsyndata{blob=fake_default_tls;tlsmod=rnd,dupsid},)-| \\/");
+    CHECK_STR(xl("--lua-desync=wssize_fixer:wsize=1:scale=2:forced_cutoff=http_req:cutoff=n2"),
+              "[FLOW:n:a]-xwssizefixer{wsize=1;scale=2;forced_cutoff=http_req;cutoff=n2}-| \\/");
     CHECK_STR(xl("--payload=http_req --lua-desync=http_hostcase"),
               "[FLOW:n:a]-xwhen{iff=L7:payload:http_req}(xhttp{hostcase},)-| \\/");
     CHECK_STR(xl("--payload=http_req --lua-desync=http_hostcase:spell=hoSt"),

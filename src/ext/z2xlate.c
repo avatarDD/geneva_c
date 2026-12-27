@@ -21,6 +21,7 @@ static const struct {
     {"syndata", "xsyndata", NULL},
     {"wsize", "xwsize", NULL},
     {"wssize", "xwssize", NULL},
+    {"wssize_fixer", "xwssizefixer", NULL},
     {"send", "xsend", NULL},
     {"pktmod", "xmod", NULL},
     {"rst", "xrst", NULL},
