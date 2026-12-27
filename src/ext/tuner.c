@@ -618,7 +618,13 @@ static int success(const xtune *t, const xtune_pkt *k)
         int64_t seq = (int64_t)(uint32_t)(s->seq_last - s->seq0);
         if (!k->reverse)
             return t->maxseq > 0 && seq > t->maxseq;
-        return t->inseq > 0 && seq > t->inseq;
+        if (t->inseq > 0 && seq > t->inseq)
+            return 1;
+        /* an HTTP reply without a DPI redirect is a success too (zapret2's
+         * check_http_reply: the host must be known, not a redirect away) */
+        return !t->no_http_redirect && k->http_reply && k->f->chost && *k->f->chost &&
+               l7_is_http_reply(p->payload, p->payload_len) &&
+               !l7_http_dpi_redirect(p->payload, p->payload_len, k->f->chost);
     }
     if (p->l4 == LAYER_UDP && k->reverse)
         return t->udp_out > 0 && (int64_t)direct(k)->pcounter > t->udp_in;

@@ -100,6 +100,43 @@ static int conn_rst(tctx *c, unsigned port)
     return c->arm;
 }
 
+/* the flow's host name as the L7 found it; NULL clears it */
+static void flow_host(tctx *c, unsigned port, const char *host)
+{
+    uint8_t b[80];
+    size_t n = mk(b, 1, port, 80, 0x10, 1001, 5001, NULL);
+    gpkt *p = pkt_parse(b, n);
+    int rev = 0;
+    ct_flow *f = ctrack_feed(c->ct, p, c->now, &rev);
+    pkt_free(p);
+    free(f->chost); /* the engine's flow hook frees it, not ctrack */
+    f->chost = host ? xstrdup(host) : NULL;
+}
+
+/* a connection whose server answers with a RST, the flow having host */
+static int conn_rst_host(tctx *c, unsigned port, const char *host)
+{
+    step(c, 1, port, 0x02, 1000, 0, NULL);
+    step(c, 0, port, 0x12, 5000, 1001, NULL);
+    step(c, 1, port, 0x18, 1001, 5001, "GET / HTTP/1.1\r\n\r\n");
+    flow_host(c, port, host);
+    step(c, 0, port, 0x04, 5001, 0, NULL);
+    flow_host(c, port, NULL);
+    return c->arm;
+}
+
+/* a connection whose server answers with reply, the flow having host */
+static int conn_reply(tctx *c, unsigned port, const char *host, const char *reply)
+{
+    step(c, 1, port, 0x02, 1000, 0, NULL);
+    step(c, 0, port, 0x12, 5000, 1001, NULL);
+    step(c, 1, port, 0x18, 1001, 5001, "GET / HTTP/1.1\r\n\r\n");
+    flow_host(c, port, host);
+    step(c, 0, port, 0x18, 5001, 1001, reply);
+    flow_host(c, port, NULL);
+    return c->arm;
+}
+
 /* a connection whose server sends past inseq (a success) */
 static int conn_ok(tctx *c, unsigned port)
 {
@@ -268,6 +305,70 @@ TEST(tune_rr)
     }
     xtune_free(c.t);
     xtune_reset();
+
+    t_current = "rr: an HTTP reply without a DPI redirect is a success";
+    {
+        /* fails=2: a failure, a 200 reply (success resets the count),
+         * then one more failure: still arm 1 */
+        c.t = mktune("rr:fails=2", 2);
+        CHECK_INT(conn_rst_host(&c, 40020, "a.example.com"), 0);
+        CHECK_INT(conn_reply(&c, 40021, "a.example.com", "HTTP/1.1 200 OK\r\n\r\n"), 0);
+        CHECK_INT(conn_rst_host(&c, 40022, "a.example.com"), 0);
+        CHECK_INT(conn_rst_host(&c, 40023, "a.example.com"), 1);
+        xtune_free(c.t);
+        xtune_reset();
+
+        /* a 302 to the same domain is a success: the count is reset */
+        c.t = mktune("rr:fails=2", 2);
+        CHECK_INT(conn_rst_host(&c, 40024, "a.example.com"), 0);
+        CHECK_INT(conn_reply(&c, 40025, "a.example.com",
+                             "HTTP/1.1 302 Found\r\nLocation: http://a.example.com/\r\n\r\n"),
+                  0);
+        CHECK_INT(conn_rst_host(&c, 40026, "a.example.com"), 0);
+        CHECK_INT(conn_rst_host(&c, 40027, "a.example.com"), 1);
+        xtune_free(c.t);
+        xtune_reset();
+
+        /* a 302 to another domain is a failure (not a success): two
+         * such replies reach fails=2 */
+        c.t = mktune("rr:fails=2", 2);
+        CHECK_INT(conn_reply(&c, 40028, "a.example.com",
+                             "HTTP/1.1 302 Found\r\nLocation: http://block.example.net/\r\n\r\n"),
+                  0);
+        CHECK_INT(conn_reply(&c, 40029, "a.example.com",
+                             "HTTP/1.1 302 Found\r\nLocation: http://block.example.net/\r\n\r\n"),
+                  1);
+        xtune_free(c.t);
+        xtune_reset();
+
+        /* no_http_redirect: a 200 reply is not a success */
+        c.t = mktune("rr:fails=2:no_http_redirect", 2);
+        CHECK_INT(conn_rst_host(&c, 40030, "a.example.com"), 0);
+        CHECK_INT(conn_reply(&c, 40031, "a.example.com", "HTTP/1.1 200 OK\r\n\r\n"), 0);
+        CHECK_INT(conn_rst_host(&c, 40032, "a.example.com"), 1);
+        CHECK_INT(conn_rst_host(&c, 40033, "a.example.com"), 1);
+        xtune_free(c.t);
+        xtune_reset();
+
+        /* a flow without a host: a 200 reply is not a success; the key is
+         * the server's address */
+        c.t = mktune("rr:fails=2", 2);
+        CHECK_INT(conn_rst(&c, 40034), 0);
+        CHECK_INT(conn_reply(&c, 40035, NULL, "HTTP/1.1 200 OK\r\n\r\n"), 0);
+        CHECK_INT(conn_rst(&c, 40036), 1);
+        CHECK_INT(conn_rst(&c, 40037), 1);
+        xtune_free(c.t);
+        xtune_reset();
+
+        /* a plain non-HTTP reply is not a success */
+        c.t = mktune("rr:fails=2", 2);
+        CHECK_INT(conn_rst_host(&c, 40038, "a.example.com"), 0);
+        CHECK_INT(conn_reply(&c, 40039, "a.example.com", "hello\r\n"), 0);
+        CHECK_INT(conn_rst_host(&c, 40040, "a.example.com"), 1);
+        CHECK_INT(conn_rst_host(&c, 40041, "a.example.com"), 1);
+        xtune_free(c.t);
+        xtune_reset();
+    }
 
     t_current = "rr: UDP";
     c.t = mktune("rr:fails=1:udp_out=3:udp_in=0", 2);
