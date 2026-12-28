@@ -2408,6 +2408,11 @@ geneva run --ext -p 443 --ssid-filter home,office --ssid-filter-neg -s "..."
   `triggered` — нет.
 - На Linux и BSD эти ключи — ошибка 2 (на Linux есть `--filter-ssid`).
 
+Фильтр приложений winws2 (`--applist`, `--filter-applist`, `--filter-applist-neg`,
+`--filter-app-status`) не перенесён: в zapret2 он есть только у winws2
+(Windows), в nfqws2 его нет. Эти ключи в geneva — ошибка 2 (неизвестная
+опция).
+
 ### Android
 
 Отдельной сборки под Android нет: статические Linux-сборки релиза

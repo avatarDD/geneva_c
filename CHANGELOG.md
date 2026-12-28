@@ -26,6 +26,10 @@
   известно и не задан `no_http_redirect`, кроме 302/307 на чужой домен
   второго уровня или чужой IP-литерал (DPI-редирект) (`docs/EXT.md`,
   X11a; `docs/PARITY.md`, K4).
+- Сверка паритета перенесена на zapret2 v1.0.9 (`docs/PARITY.md`):
+  фильтр приложений winws2 (`--applist`, `--filter-applist*`,
+  `--filter-app-status`) и режим `--interpreter` не переносятся и
+  описаны отклонением (`docs/EXT.md`, X13c; `docs/PARITY.md`, B10, M5).
 
 ## v2.0.5
 
