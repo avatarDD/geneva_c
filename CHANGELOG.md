@@ -29,7 +29,8 @@
 - Сверка паритета перенесена на zapret2 v1.0.9 (`docs/PARITY.md`):
   фильтр приложений winws2 (`--applist`, `--filter-applist*`,
   `--filter-app-status`) и режим `--interpreter` не переносятся и
-  описаны отклонением (`docs/EXT.md`, X13c; `docs/PARITY.md`, B10, M5).
+  описаны отклонением (`docs/PARITY.md`, B10, M5; фильтр приложений —
+  `docs/EXT.md`, X13c).
 
 ## v2.0.5
 
