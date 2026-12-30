@@ -22,6 +22,7 @@
 #  include "ext/ipcache.h"
 #  include "ext/lists.h"
 #  include "ext/profile.h"
+#  include "ext/xtrig.h"
 
 static void put16(uint8_t *p, unsigned v)
 {
@@ -1011,6 +1012,94 @@ out:
     CHECK_INT((int)xlists_count(), 0);
 }
 
+/* go() with the context of the packet: NULL when it is held or dropped */
+static xpkt_ctx *go_ctx(xoffline *x, strategy *cmd, const uint8_t *b, size_t n, strat_dir dir, uint64_t t,
+                        strategy **stp)
+{
+    gpkt *p = pkt_parse(b, n);
+    strategy *st = cmd;
+    int v = XOFF_BYPASS;
+    void *rc;
+    CHECK(p != NULL);
+    if (!p)
+        return NULL;
+    rc = xoff_packet(x, &st, p, dir, t, b, n, rp, NULL, &v);
+    pkt_free(p);
+    if (stp)
+        *stp = st;
+    return rc;
+}
+
+/* A name from the cache and then the same name from the L7: the flow's
+ * name counts as found (chost_disc), the checks and the profile search
+ * start over (the fixed flow_host branch: the cached name is one the L7
+ * has now confirmed) */
+TEST(ah_ipcache_eq_l7)
+{
+    static const uint8_t dns[4] = {8, 8, 8, 8}, cli[4] = {10, 0, 0, 2};
+    static const char req[] = "GET / HTTP/1.1\r\nHost: www.example.org\r\n\r\n";
+    const char *h = tmp("eq-l7.txt");
+    const char *v[] = {"--ext", "-s", "\\/", "--filter-tcp", "80", "--hostlist", h,
+                       "--new", "-s", "\\/", "--filter-udp", "53", "--ext-ipcache-hostname", NULL};
+    uint8_t a[512], b[600];
+    size_t an, n;
+    xoffline *x = NULL;
+    strategy *cmd, *st;
+    xpkt_ctx *c;
+    sbuf e;
+    FILE *fp;
+
+    remove(h);
+    fp = fopen(h, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        fputs("www.example.org\n", fp);
+        fclose(fp);
+    }
+    CHECK_INT(activate(v), 0);
+    sb_init(&e);
+    cmd = strategy_parse("\\/", &e);
+    sb_free(&e);
+    x = xoff_new();
+    if (!x || !cmd)
+        goto out;
+    an = dns_answer(a, "www.example.org", 1);
+    go(x, cmd, b, mk_udp(b, cli, dns, 5357, 53, (const uint8_t *)"", 0), DIR_OUT, 1500);
+    go(x, cmd, b, mk_udp(b, dns, cli, 53, 5357, a, an), DIR_IN, 1501);
+    /* the SYN: the name comes from the cache only, not found by the L7 */
+    n = to_srv(b, mk(b, 43007, 0, 0x02, 1000, 0, ""), A2, 0);
+    c = go_ctx(x, cmd, b, n, DIR_OUT, 2000, &st);
+    CHECK(c != NULL && c->f != NULL);
+    if (!c || !c->f)
+        goto out;
+    CHECK(st == cmd);
+    CHECK_STR(c->f->chost, "www.example.org");
+    CHECK_INT(c->f->chost_disc, 0);
+    CHECK_INT(c->f->xcheck, 1);
+    CHECK_INT(c->f->xprof_done, 1);
+    /* the request names the same host: the L7 has found it too */
+    n = to_srv(b, mk(b, 43007, 1, 0x12, 5000, 1001, ""), A2, 1);
+    go_ctx(x, cmd, b, n, DIR_IN, 2001, &st);
+    n = to_srv(b, mk(b, 43007, 0, 0x10, 1001, 5001, ""), A2, 0);
+    go_ctx(x, cmd, b, n, DIR_OUT, 2002, &st);
+    n = to_srv(b, mk(b, 43007, 0, 0x18, 1001, 5001, req), A2, 0);
+    c = go_ctx(x, cmd, b, n, DIR_OUT, 2003, &st);
+    CHECK(c != NULL && c->f != NULL);
+    if (!c || !c->f)
+        goto out;
+    CHECK(st == cmd);
+    CHECK_STR(c->f->chost, "www.example.org");
+    CHECK_INT(c->f->chost_disc, 1);
+    CHECK_INT(c->f->xcheck, 1);
+    CHECK_INT(c->f->xprof_done, 2);
+out:
+    xoff_free(x);
+    strategy_free(cmd);
+    ext_reset();
+    remove(h);
+    CHECK_INT((int)xlists_count(), 0);
+}
+
 /* A host name that changes mid-flow (zapret2 v1.0.8): the checks start
  * over; the autolist watches the new name, not the old one */
 TEST(ah_host_change)
@@ -1248,6 +1337,7 @@ void suite_autolist(void)
     RUN(ah_ipcache_watch);
     RUN(ah_ipcache_late_name);
     RUN(ah_ipcache_late_switch);
+    RUN(ah_ipcache_eq_l7);
     RUN(ah_host_change);
     RUN(ah_ipcache_noflow);
     RUN(ah_icmp_flow_verdict);
