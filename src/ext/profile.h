@@ -206,6 +206,13 @@ int xprof_same_arms(const xprofile *a, const xprofile *b);
  * engine's). Returns 0, or -1 with a message. */
 int xprof_set_strategy(xprofile *p, int file, const char *value, sbuf *err);
 
+/* The same in two steps, for a caller that has copies to stage before it
+ * commits (the workers in set_strategy): parse leaves the profile as it
+ * was and hands out the text and the parsed strategy (free text with free(),
+ * the strategy with strategy_free()), commit takes them over. */
+int xprof_strategy_parse(const xprofile *p, int file, const char *value, char **text, strategy **st, sbuf *err);
+void xprof_strategy_commit(xprofile *p, char *text, int file, const char *value, strategy *st);
+
 /* One option of a profile, by its CLI name (without "--"): for the
  * profile file and the tests. Returns 1 when name is a profile option, 0
  * when it is not, -1 with err on a bad value. */
