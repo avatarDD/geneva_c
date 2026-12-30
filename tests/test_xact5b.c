@@ -620,12 +620,17 @@ TEST(x5b_udp)
 
 /* "-#name": the negated length of a blob, and the "-" escape */
 static char x5b_xlog[512];
+static char x5b_xwarn[512];
 
 static void x5b_xlog_hook(log_level lvl, const char *mod, const char *msg)
 {
     (void)lvl;
     if (!strcmp(mod, "xlog"))
         snprintf(x5b_xlog, sizeof(x5b_xlog), "%s", msg);
+    else if (!strcmp(mod, "xact")) {
+        size_t n = strlen(x5b_xwarn);
+        snprintf(x5b_xwarn + n, sizeof(x5b_xwarn) - n, "%s%s", n ? "; " : "", msg);
+    }
 }
 
 TEST(x5b_neg_prefix)
@@ -649,10 +654,24 @@ TEST(x5b_neg_prefix)
     once(&r, "[UDP:dport:443]-xudplen{increment=-#fake_default_http}-| \\/", b, n, &q);
     CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
     r_close(&r);
-    /* a missing blob: the increment cannot be resolved, the packet passes */
+    /* a missing blob: the action is skipped with a warning, the packet passes */
+    log_set_level(LOG_DEBUG);
+    log_set_hook(x5b_xlog_hook);
+    x5b_xwarn[0] = 0;
     once(&r, "[UDP:dport:443]-xudplen{increment=-#nosuch}-| \\/", b, n, &q);
     CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
+    CHECK(strstr(x5b_xwarn, "blob \"nosuch\" of increment unavailable") != NULL);
+    CHECK(strstr(x5b_xwarn, "xudplen: bad increment") != NULL);
     r_close(&r);
+    /* a common argument: the same skip, the warning names the parameter */
+    x5b_xwarn[0] = 0;
+    n = mk(b, 0, P | A, NULL, 0, "abc", 3);
+    once(&r, "[TCP:flags:PA]-xfake{blob=fake_default_http;ttl=#nosuch}-| \\/", b, n, NULL);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 3 && !r.out.v[0]->xgen);
+    CHECK(strstr(x5b_xwarn, "blob \"nosuch\" of ttl unavailable") != NULL);
+    CHECK(strstr(x5b_xwarn, "xfake: ttl: cannot resolve \"#nosuch\"") != NULL);
+    r_close(&r);
+    log_set_hook(NULL);
     /* "\" escapes: "-#x", "#x" and "%x" stay literal */
     log_set_level(LOG_INFO);
     log_set_hook(x5b_xlog_hook);

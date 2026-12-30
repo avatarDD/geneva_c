@@ -287,6 +287,13 @@ TEST(xact_fake)
     }
     pktlist_free(&out);
 
+    /* "\" escapes a "ifout" value: the interface name is literal "#lo" */
+    runx("[TCP:flags:PA]-xfake{blob=fake_default_http;repeats=1;ifout=\\#lo}-| \\/", b, n, &v, NULL, NULL, &out);
+    CHECK_INT(out.n, 2);
+    if (out.n == 2)
+        CHECK_STR(out.v[0]->xifout, "#lo");
+    pktlist_free(&out);
+
     /* the default payload filter is "known": nothing on unknown data */
     runx("[TCP:flags:PA]-xfake{blob=fake_default_http}-| \\/", b, n, NULL, NULL, NULL, &out);
     CHECK_INT(out.n, 1);
