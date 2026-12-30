@@ -1175,11 +1175,13 @@ int xprof_same_arms(const xprofile *a, const xprofile *b)
     return !a->tune || xtune_same(a->tune, b->tune);
 }
 
-int xprof_set_strategy(xprofile *p, int file, const char *value, sbuf *err)
+int xprof_strategy_parse(const xprofile *p, int file, const char *value, char **text, strategy **st, sbuf *err)
 {
-    char *text;
-    strategy *st;
+    char *t;
+    strategy *s;
     sbuf e;
+    *text = NULL;
+    *st = NULL;
     if (!p || !value || !*value) {
         sb_puts(err, "an empty strategy");
         return -1;
@@ -1194,27 +1196,34 @@ int xprof_set_strategy(xprofile *p, int file, const char *value, sbuf *err)
     }
     if (file) {
         size_t len;
-        text = read_file(value, &len);
-        if (!text) {
+        t = read_file(value, &len);
+        if (!t) {
             sb_printf(err, "cannot read %s", value);
             return -1;
         }
     } else {
-        text = xstrdup(value);
+        t = xstrdup(value);
     }
     sb_init(&e);
-    st = strategy_parse(text, &e);
-    if (!st) {
+    s = strategy_parse(t, &e);
+    if (!s) {
         sbuf l;
         sb_init(&l);
         xprof_label(p, &l);
         sb_printf(err, "profile %s: %s", l.data, e.data);
         sb_free(&l);
         sb_free(&e);
-        free(text);
+        free(t);
         return -1;
     }
     sb_free(&e);
+    *text = t;
+    *st = s;
+    return 0;
+}
+
+void xprof_strategy_commit(xprofile *p, char *text, int file, const char *value, strategy *st)
+{
     free(p->text);
     free(p->src);
     strategy_free(p->st);
@@ -1222,6 +1231,15 @@ int xprof_set_strategy(xprofile *p, int file, const char *value, sbuf *err)
     p->src = xstrdup(file ? value : "-s");
     p->tpl_text = 0;
     p->st = st;
+}
+
+int xprof_set_strategy(xprofile *p, int file, const char *value, sbuf *err)
+{
+    char *text;
+    strategy *st;
+    if (xprof_strategy_parse(p, file, value, &text, &st, err) < 0)
+        return -1;
+    xprof_strategy_commit(p, text, file, value, st);
     return 0;
 }
 

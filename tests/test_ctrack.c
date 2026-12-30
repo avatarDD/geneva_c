@@ -192,6 +192,76 @@ TEST(range_check)
     CHECK_INT(rin("n1-", 0, &v), 1);
 }
 
+TEST(range_pos)
+{
+    xside_view v = {3, 1, 100, 50, 150, 0};
+    xpos p;
+    CHECK_INT(xpos_parse("n2", &p), 0);
+    CHECK(p.mode == 'n' && p.pos == 2);
+    CHECK_INT(xpos_parse("n4294967295", &p), 0);
+    CHECK(p.pos == 4294967295u);
+    CHECK_INT(xpos_parse("d1", &p), 0);
+    CHECK_INT(xpos_parse("b10", &p), 0);
+    CHECK_INT(xpos_parse("s50", &p), 0);
+    CHECK_INT(xpos_parse("p100", &p), 0);
+    CHECK_INT(xpos_parse("a", &p), 0);
+    CHECK(p.mode == 'a' && p.pos == 0);
+    CHECK_INT(xpos_parse("x", &p), 0);
+    CHECK(p.mode == 'x' && p.pos == 0);
+    /* one position, no default mode, the whole string */
+    CHECK_INT(xpos_parse("", &p), -1);
+    CHECK_INT(xpos_parse("n", &p), -1);
+    CHECK_INT(xpos_parse("n1-", &p), -1);
+    CHECK_INT(xpos_parse("n1x", &p), -1);
+    CHECK_INT(xpos_parse("q1", &p), -1);
+    CHECK_INT(xpos_parse("n4294967296", &p), -1);
+    CHECK_INT(xpos_parse("1", &p), -1);
+    CHECK_INT(xpos_parse("a0", &p), -1);
+    CHECK_INT(xpos_parse("x0", &p), -1);
+    CHECK_INT(xpos_parse("n2", &p), 0);
+    CHECK_INT(xpos_check_from(&v, &p), 1);
+    {
+        xpos q;
+        CHECK_INT(xpos_parse("n4", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        CHECK_INT(xpos_parse("d1", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("b100", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("b101", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        CHECK_INT(xpos_parse("s50", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("p150", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("p151", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        CHECK_INT(xpos_parse("a", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("x", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        /* without a flow only "a" */
+        CHECK_INT(xpos_parse("a", &q), 0);
+        CHECK_INT(xpos_check_from(NULL, &q), 1);
+        CHECK_INT(xpos_parse("x", &q), 0);
+        CHECK_INT(xpos_check_from(NULL, &q), 0);
+        CHECK_INT(xpos_parse("n1", &q), 0);
+        CHECK_INT(xpos_check_from(NULL, &q), 0);
+        CHECK_INT(xpos_parse("s50", &q), 0);
+        CHECK_INT(xpos_check_from(NULL, &q), 0);
+        /* past 2 GB s and p stop counting, n still does */
+        v.over2g = 1;
+        CHECK_INT(xpos_parse("s1", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        CHECK_INT(xpos_parse("p1", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 0);
+        CHECK_INT(xpos_parse("n1", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+        CHECK_INT(xpos_parse("a", &q), 0);
+        CHECK_INT(xpos_check_from(&v, &q), 1);
+    }
+}
+
 TEST(range_cutoff)
 {
     xside_view v = {3, 1, 100, 50, 150, 0};
@@ -702,6 +772,7 @@ void suite_ctrack(void)
 {
     RUN(range_parse_print);
     RUN(range_check);
+    RUN(range_pos);
     RUN(range_cutoff);
     RUN(ctrack_timeouts_parse);
     RUN(ctrack_handshake);

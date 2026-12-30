@@ -117,7 +117,7 @@ X5a), а не только скрещивает те, что пришли в н�
   `tamper`, — x-действие. Подборщик делает все действия, которые меняют
   то, что видит цензор: `xfake`, `xsplit`, `xdisorder`, `xfakedsplit`,
   `xfakeddisorder`, `xtcpseg`, `xhostfake`, `xtlsrec`, `xoob`, `xdrip`,
-  `xrst`, `xsyndata`, `xsynack`, `xwssize`, `xhttp`, `xtlsclone`, `xtag`,
+  `xrst`, `xsyndata`, `xsynack`, `xwssize`, `xwssizefixer`, `xhttp`, `xtlsclone`, `xtag`,
   `xsend`, `xmod`, `xudplen`, `xdhtdn` и комбинаторы `xrepeat`, `xwhen`,
   `xstop`, `xcutoff`; во входящем лесу — `xwsize` (окно в SYN,ACK
   сервера). Не делает: `xlog` и `xpcap` (только пишут журнал и захват) и

@@ -26,7 +26,7 @@ Extensions (with --ext):
   META: and L7: ([L7:host:example.com]-drop-|); x-actions after zapret2's
   functions, NAME{key=value;...}: xfake xsplit xdisorder xtcpseg xhostfake
   xfakedsplit xfakeddisorder xsend xmod; xsyndata xrst xsynack xsynacksplit
-  xwsize xwssize; xhttp{domcase;hostcase=hoSt;methodeol;unixeol}; xudplen
+  xwsize xwssize xwssizefixer; xhttp{domcase;hostcase=hoSt;methodeol;unixeol}; xudplen
   xdhtdn; xtlsclone (a changed copy of the ClientHello as a blob for the
   actions after it); xtag (an own payload label); xlog (event ext_pkt);
   xpcap{file=...}; combinators after zapret2's orchestrators:

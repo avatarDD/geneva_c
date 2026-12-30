@@ -1283,26 +1283,37 @@ static void prof_files_keep(const args_t *a)
         g_prof_files[g_nprof_files++] = xstrdup(f);
 }
 
-/* The strategies of a profile, copied to every worker (call with the
- * workers locked). 0, or -1 when a copy cannot be made: the workers then
- * keep what they had. */
-static int workers_profile(engine *e, size_t i)
+/* The strategies of the n profiles v, copied to every worker: clones[i *
+ * e->nw + k] is worker k's copy of profile i's (NULL: none, a tuner's or
+ * the command's). All or nothing: on failure nothing is kept and -1 is
+ * returned. No lock needed: it reads only the profiles it is given. */
+static int workers_clone(engine *e, xprofile **v, size_t n, strategy ***clones)
 {
-    const xprofile *p = g_prof.v[i];
-    strategy *st = p->tune ? NULL : p->st;
     strategy **c;
+    *clones = NULL;
     if (!e->threaded)
         return 0;
-    /* the copies first: a worker gets its new strategy only when every
-     * copy could be made (a worker that cannot take one has no clone) */
-    c = xcalloc(e->nw, sizeof(*c));
-    for (unsigned k = 0; k < e->nw; k++)
-        if (st && !(c[k] = strategy_clone(st))) {
-            for (unsigned j = 0; j < e->nw; j++)
-                strategy_free(c[j]);
-            free(c);
-            return -1;
-        }
+    c = xcalloc(n * e->nw, sizeof(*c));
+    for (size_t i = 0; i < n; i++) {
+        strategy *st = v[i]->tune ? NULL : v[i]->st;
+        for (unsigned k = 0; st && k < e->nw; k++)
+            if (!(c[i * e->nw + k] = strategy_clone(st))) {
+                for (size_t j = 0; j < n * e->nw; j++)
+                    strategy_free(c[j]);
+                free(c);
+                return -1;
+            }
+    }
+    *clones = c;
+    return 0;
+}
+
+/* Gives the workers their staged copy of profile i (call with the workers
+ * locked; c: from workers_clone, e->nw entries) */
+static void workers_install(engine *e, size_t i, strategy **c)
+{
+    if (!e->threaded)
+        return;
     for (unsigned k = 0; k < e->nw; k++) {
         xworker *x = e->w[k].x;
         if (!x || !x->pst) { /* not opened: no one to give the copy to */
@@ -1312,8 +1323,6 @@ static int workers_profile(engine *e, size_t i)
         strategy_free(x->pst[i]);
         x->pst[i] = c[k];
     }
-    free(c);
-    return 0;
 }
 
 static void emit_profile_strategy(const xprofile *p)
@@ -1339,6 +1348,7 @@ static int set_profile_strategy(engine *e, const json_val *req, jw *w, sbuf *err
 {
     const char *name = json_get_str(req, "profile", NULL);
     const json_val *fv = req ? json_get(req, "strategy_file") : NULL;
+    const json_val *sv = req ? json_get(req, "strategy") : NULL;
     const char *text = json_get_str(req, "strategy", NULL);
     const xprofile *found;
     size_t i;
@@ -1352,6 +1362,16 @@ static int set_profile_strategy(engine *e, const json_val *req, jw *w, sbuf *err
             return -1;
         }
         return 0;
+    }
+    /* the types first: a malformed "strategy" next to a good "strategy_file"
+     * is not answered with "pick one" alone */
+    if (sv && sv->type != JSON_STR) {
+        sb_puts(err, "\"strategy\" must be a string");
+        return -1;
+    }
+    if (fv && fv->type != JSON_STR) {
+        sb_puts(err, "\"strategy_file\" must be a string");
+        return -1;
     }
     found = xprof_name(&g_prof, name);
     if (!found) {
@@ -1367,10 +1387,6 @@ static int set_profile_strategy(engine *e, const json_val *req, jw *w, sbuf *err
         sb_puts(err, "\"strategy\" and \"strategy_file\" together: pick one");
         return -1;
     }
-    if (fv && fv->type != JSON_STR) {
-        sb_puts(err, "\"strategy_file\" must be a string");
-        return -1;
-    }
     for (i = 0; i < g_prof.n && g_prof.v[i] != found; i++)
         ;
     if (i >= g_prof.n) {
@@ -1379,18 +1395,35 @@ static int set_profile_strategy(engine *e, const json_val *req, jw *w, sbuf *err
     }
     if (g_threaded)
         plat_rwlock_wrlock(&g_xlock);
-    if (xprof_set_strategy(g_prof.v[i], fv != NULL, text ? text : fv->str, err) < 0) {
-        if (g_threaded)
-            plat_rwlock_wrunlock(&g_xlock);
-        return -1;
-    }
-    if (workers_profile(e, i) < 0) {
-        /* the profile got it, the workers may not: say so, the call fails */
-        LOGE("engine", "cannot copy the strategy of profile %zu for the workers", i + 1);
-        if (g_threaded)
-            plat_rwlock_wrunlock(&g_xlock);
-        sb_printf(err, "profile %s: cannot copy its strategy for the workers", name);
-        return -1;
+    {
+        char *new_text = NULL;
+        strategy *new_st = NULL;
+        strategy **c = NULL;
+        if (xprof_strategy_parse(g_prof.v[i], fv != NULL, text ? text : fv->str, &new_text, &new_st, err) < 0) {
+            if (g_threaded)
+                plat_rwlock_wrunlock(&g_xlock);
+            return -1;
+        }
+        /* the workers' copies first: profile and workers change together,
+         * or neither does */
+        {
+            xprofile tmp = *g_prof.v[i];
+            xprofile *tv = &tmp;
+            tmp.st = new_st;
+            if (workers_clone(e, &tv, 1, &c) < 0) {
+                LOGE("engine", "cannot copy the strategy of profile %zu for the workers", i + 1);
+                strategy_free(new_st);
+                free(new_text);
+                if (g_threaded)
+                    plat_rwlock_wrunlock(&g_xlock);
+                sb_printf(err, "profile %s: cannot copy its strategy for the workers", name);
+                return -1;
+            }
+        }
+        xprof_strategy_commit(g_prof.v[i], new_text, fv != NULL, text ? text : fv->str, new_st);
+        if (c)
+            workers_install(e, i, c);
+        free(c);
     }
     if (g_threaded)
         plat_rwlock_wrunlock(&g_xlock);
@@ -1415,7 +1448,7 @@ static int reload_profiles(engine *e, jw *w, sbuf *err)
 {
     xprofiles fresh;
     sbuf perr;
-    int rc = 0;
+    strategy **clones = NULL;
     if (!g_args_saved || !g_nprof_files) {
         sb_puts(err, "no --ext-profile to re-read");
         return -1;
@@ -1463,6 +1496,15 @@ static int reload_profiles(engine *e, jw *w, sbuf *err)
             xprof_free(&fresh);
             return -1;
         }
+    /* the workers' copies first: a re-read takes place in the profiles and
+     * in the workers together, or not at all (a failed copy leaves both
+     * as they were) */
+    if (workers_clone(e, fresh.v, g_prof.n, &clones) < 0) {
+        LOGE("engine", "cannot copy the strategies for the workers");
+        sb_puts(err, "cannot copy the strategies for the workers");
+        xprof_free(&fresh);
+        return -1;
+    }
     if (g_threaded)
         plat_rwlock_wrlock(&g_xlock);
     for (size_t i = 0; i < g_prof.n; i++) {
@@ -1500,26 +1542,20 @@ static int reload_profiles(engine *e, jw *w, sbuf *err)
         src->ips = ips;
         src->ips_ex = ips_ex;
         memcpy(src->fixed, fixed, sizeof(fixed));
-        if (workers_profile(e, i) < 0) {
-            LOGE("engine", "cannot copy the strategy of profile %zu for the workers", i + 1);
-            if (!rc)
-                sb_printf(err, "profile %zu: cannot copy its strategy for the workers", i + 1);
-            rc = -1;
-        }
+        if (clones)
+            workers_install(e, i, clones + i * e->nw);
     }
     if (g_threaded)
         plat_rwlock_wrunlock(&g_xlock);
+    free(clones);
     xprof_free(&fresh);
     xlists_reload(plat_now_ms(), 1);
-    if (rc < 0) /* the workers keep what they had: the answer says the rest */
-        LOGW("profile", "%zu profile(s) re-read, the workers keep what they had", g_prof.n);
-    else
-        LOGI("profile", "%zu profile(s) re-read", g_prof.n);
+    LOGI("profile", "%zu profile(s) re-read", g_prof.n);
     if (w) {
         jw_kint(w, "profiles", (int64_t)g_prof.n);
         jw_kint(w, "files", (int64_t)g_nprof_files);
     }
-    return rc;
+    return 0;
 }
 
 /* The ports of a profile's filter (xpf) as "443,8000-8100", or "*" when

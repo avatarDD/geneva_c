@@ -56,8 +56,10 @@ static void remove_file(const char *path)
         remove(path);
 }
 
-/* ext_parse_args + the hooks: profiles from ARGV, the engine around them */
-static int setup_argv(const char **argv, int argc, engine *e, engine_opts *o, sbuf *err)
+/* ext_parse_args + the hooks: profiles from ARGV, the engine around them;
+ * nw > 1: the threaded workers (e.threaded is latched by engine_workers_init,
+ * as engine_run sets it before the init) */
+static int setup_argv(const char **argv, int argc, unsigned nw, engine *e, engine_opts *o, sbuf *err)
 {
     static const optdef defs[] = {{"strategy", 's', 1, "S", ""}, {"server-port", 'p', 1, "P", ""},
                                  EXT_OPT, EXT_PROFILE_OPTS, {NULL, 0, 0, NULL, NULL}};
@@ -78,7 +80,8 @@ static int setup_argv(const char **argv, int argc, engine *e, engine_opts *o, sb
     e->be = &rbe;
     plat_mutex_init(&e->lock);
     e->st = strategy_parse("\\/", err);
-    if (!e->st || engine_workers_init(e, 1, err) < 0)
+    e->threaded = nw > 1;
+    if (!e->st || engine_workers_init(e, nw, err) < 0)
         return -1;
     return 0;
 }
@@ -96,7 +99,24 @@ static int setup(const char *file, engine *e, engine_opts *o, sbuf *err)
         argv[argc++] = file;
     }
     argv[argc] = NULL;
-    return setup_argv(argv, argc, e, o, err);
+    return setup_argv(argv, argc, 1, e, o, err);
+}
+
+/* the same, with the threaded workers (--ext-workers nw): the profile
+ * strategies are the workers' own copies */
+static int setup_threaded(const char *file, unsigned nw, engine *e, engine_opts *o, sbuf *err)
+{
+    const char *argv[6];
+    int argc = 0;
+    argv[argc++] = "-p";
+    argv[argc++] = "1-65535";
+    argv[argc++] = "--ext";
+    if (file) {
+        argv[argc++] = "--ext-profile";
+        argv[argc++] = file;
+    }
+    argv[argc] = NULL;
+    return setup_argv(argv, argc, nw, e, o, err);
 }
 
 /* the same, with a --new segment: a profile made on the command line (ST,
@@ -116,7 +136,37 @@ static int setup_new(const char *file, const char *st, engine *e, engine_opts *o
     argv[argc++] = "--ext-profile";
     argv[argc++] = file;
     argv[argc] = NULL;
-    return setup_argv(argv, argc, e, o, err);
+    return setup_argv(argv, argc, 1, e, o, err);
+}
+
+/* a TCP packet of client 10.0.0.1:40000 to server 10.0.0.2:port with a
+ * payload (PSH|ACK) */
+static void rt_put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
+static void rt_put32(uint8_t *p, uint32_t v) { rt_put16(p, v >> 16), rt_put16(p + 2, v & 0xffff); }
+
+static void rt_pkt(engine *e, unsigned k, unsigned port, const char *d)
+{
+    static const char req[] = "GET / HTTP/1.1\r\nHost: a.example\r\n\r\n";
+    uint8_t b[128];
+    uint8_t *t = b + 20;
+    uint32_t id = k;
+    size_t dl = strlen(d ? d : req);
+    memset(b, 0, 40);
+    b[0] = 0x45;
+    rt_put16(b + 2, (unsigned)(40 + dl));
+    b[8] = 64;
+    b[9] = 6;
+    b[12] = 10, b[15] = 1;
+    b[16] = 10, b[19] = 2;
+    rt_put16(t, 40000);
+    rt_put16(t + 2, port);
+    rt_put32(t + 4, 1001);
+    rt_put32(t + 8, 5001);
+    t[12] = 5 << 4;
+    t[13] = 0x18;
+    rt_put16(t + 14, 64000);
+    memcpy(t + 20, d ? d : req, dl);
+    engine_packet(&e->w[k], b, 40 + dl, DIR_OUT, &id);
 }
 
 static void teardown(engine *e)
@@ -301,6 +351,17 @@ TEST(rt_set_strategy_refuses_wrong_types)
     sb_free(&err);
     CHECK_INT(rctl(&e, "set_strategy", "{\"profile\":\"one\",\"strategy_file\":1}", &out, &err), -1);
     CHECK_STR(err.data, "\"strategy_file\" must be a string");
+    sb_free(&out);
+    sb_free(&err);
+    /* a "strategy" of the wrong type, alone or next to a good
+     * "strategy_file": the type error is the answer, not "pick one" */
+    CHECK_INT(rctl(&e, "set_strategy", "{\"profile\":\"one\",\"strategy\":42}", &out, &err), -1);
+    CHECK_STR(err.data, "\"strategy\" must be a string");
+    sb_free(&out);
+    sb_free(&err);
+    CHECK_INT(rctl(&e, "set_strategy", "{\"profile\":\"one\",\"strategy\":42,\"strategy_file\":\"/no/path\"}",
+                   &out, &err), -1);
+    CHECK_STR(err.data, "\"strategy\" must be a string");
     sb_free(&out);
     sb_free(&err);
     /* both ways of giving the strategy: refused, not guessed */
@@ -701,6 +762,127 @@ TEST(rt_reload_without_profiles)
     teardown(&e);
 }
 
+/* With the threaded workers (--ext-workers > 1) each has its own copies of
+ * the profile strategies: set_strategy and reload install them in every
+ * worker, not only in the profiles. */
+TEST(rt_threaded_set_strategy)
+{
+    engine e;
+    engine_opts o;
+    sbuf out, err;
+    const char *f = rt_file("profiles-threaded.ini", PROFILES);
+    t_current = "profiles: threaded workers get the new strategy of set_strategy";
+    if (!f || setup_threaded(f, 2, &e, &o, &err) < 0) {
+        remove_file(f);
+        return;
+    }
+    /* profile one (443) drops: both workers have their own copy of it */
+    rt_pkt(&e, 0, 443, NULL);
+    rt_pkt(&e, 1, 443, NULL);
+    CHECK_INT(e.w[0].c.dropped, 1);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    CHECK_INT(e.w[0].c.accepted, 0);
+    CHECK_INT(e.w[1].c.accepted, 0);
+    /* it changes: the next packet of either worker gets the new one */
+    CHECK_INT(rctl(&e, "set_strategy",
+                   "{\"profile\":\"one\",\"strategy\":\"[TCP:flags:PA]-fragment{tcp:34:True:17}-| \\\\/\"}", &out,
+                   &err), 1);
+    sb_free(&out);
+    sb_free(&err);
+    rt_pkt(&e, 0, 443, NULL);
+    rt_pkt(&e, 1, 443, NULL);
+    CHECK_INT(e.w[0].c.dropped, 1);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    CHECK_INT(e.w[0].c.accepted, 1);
+    CHECK_INT(e.w[1].c.accepted, 1);
+    teardown(&e);
+    remove_file(f);
+}
+
+TEST(rt_threaded_reload)
+{
+    engine e;
+    engine_opts o;
+    sbuf out, err;
+    const char *f = rt_file("profiles-threaded-reload.ini", PROFILES);
+    t_current = "profiles: threaded workers get the new strategy of reload";
+    if (!f || setup_threaded(f, 2, &e, &o, &err) < 0) {
+        remove_file(f);
+        return;
+    }
+    rt_pkt(&e, 0, 443, NULL);
+    rt_pkt(&e, 1, 443, NULL);
+    CHECK_INT(e.w[0].c.dropped, 1);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    /* the file changes: one duplicates, two stays */
+    f = rt_file("profiles-threaded-reload.ini", "[profile one]\n"
+                                                "filter-tcp = 443\n"
+                                                "strategy = [TCP:flags:PA]-duplicate-| \\/\n"
+                                                "\n"
+                                                "[profile two]\n"
+                                                "filter-tcp = 80\n"
+                                                "strategy = [TCP:flags:PA]-fragment{tcp:34:True:17}-| \\/\n");
+    CHECK_INT(rctl(&e, "reload", "{}", &out, &err), 1);
+    sb_free(&out);
+    sb_free(&err);
+    /* worker 1 sends through its new copy: the captured packet passes, the
+     * copy is injected */
+    rt_pkt(&e, 1, 443, NULL);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    CHECK_INT(e.w[1].c.accepted, 1);
+    CHECK_INT(e.w[1].c.injected, 1);
+    CHECK_INT(e.w[0].c.pkts_out, 1); /* worker 0 did not send */
+    /* a refused reload leaves the copies alone */
+    f = rt_file("profiles-threaded-reload.ini", "[profile one]\n"
+                                                "filter-tcp = 444\n"
+                                                "strategy = [TCP:flags:PA]-drop-| \\/\n"
+                                                "\n"
+                                                "[profile two]\n"
+                                                "filter-tcp = 80\n"
+                                                "strategy = [TCP:flags:PA]-fragment{tcp:34:True:17}-| \\/\n");
+    CHECK_INT(rctl(&e, "reload", "{}", &out, &err), -1);
+    sb_free(&out);
+    sb_free(&err);
+    rt_pkt(&e, 1, 443, NULL);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    CHECK_INT(e.w[1].c.accepted, 2);
+    teardown(&e);
+    remove_file(f);
+}
+
+/* the tuner's profiles have no strategy of their own: with the threaded
+ * workers a reload gives them no copies and the plain profiles theirs */
+TEST(rt_threaded_tune_reload)
+{
+    engine e;
+    engine_opts o;
+    sbuf out, err;
+    const char *f = rt_file("profiles-threaded-tune.ini", PROFILES_ARMS);
+    t_current = "profiles: threaded reload over a tuner profile and a plain one";
+    if (!f || setup_threaded(f, 2, &e, &o, &err) < 0) {
+        remove_file(f);
+        return;
+    }
+    f = rt_file("profiles-threaded-tune.ini", "[profile one]\n"
+                                              "filter-tcp = 443\n"
+                                              "ext-arm = \\/\n"
+                                              "ext-arm = [TCP:flags:PA]-drop-| \\/\n"
+                                              "\n"
+                                              "[profile two]\n"
+                                              "filter-tcp = 80\n"
+                                              "strategy = [TCP:flags:PA]-drop-| \\/\n");
+    CHECK_INT(rctl(&e, "reload", "{}", &out, &err), 1);
+    sb_free(&out);
+    sb_free(&err);
+    /* two (80) drops now on both workers */
+    rt_pkt(&e, 0, 80, NULL);
+    rt_pkt(&e, 1, 80, NULL);
+    CHECK_INT(e.w[0].c.dropped, 1);
+    CHECK_INT(e.w[1].c.dropped, 1);
+    teardown(&e);
+    remove_file(f);
+}
+
 void suite_profile_runtime(void)
 {
     RUN(rt_status_lists_profiles);
@@ -719,6 +901,9 @@ void suite_profile_runtime(void)
     RUN(rt_reload_new_segment);
     RUN(rt_reload_without_an_answer);
     RUN(rt_reload_without_profiles);
+    RUN(rt_threaded_set_strategy);
+    RUN(rt_threaded_reload);
+    RUN(rt_threaded_tune_reload);
 }
 
 #else

@@ -183,7 +183,7 @@ TEST(xgen_new)
     sbuf e;
     static const char *const tcp_kinds[] = {"xfake",  "xsplit",  "xdisorder", "xfakedsplit", "xfakeddisorder",
                                             "xtcpseg", "xhostfake", "xtlsrec",  "xoob",        "xdrip",
-                                            "xrst",   "xsyndata", "xsynack",   "xwssize",     "xhttp",
+                                            "xrst",   "xsyndata", "xsynack",   "xwssize",     "xwssizefixer", "xhttp",
                                             "xsend",  "xmod",     "xrepeat",   "xwhen",       "xcutoff",
                                             "xstop",  "xtag",     "xtlsclone"};
     setup();
@@ -531,7 +531,7 @@ TEST(xgen_coverage)
 {
     static const char *const tcp_out[] = {"xfake",   "xsplit",  "xdisorder", "xfakedsplit", "xfakeddisorder",
                                           "xtcpseg", "xhostfake", "xtlsrec", "xoob",        "xdrip",
-                                          "xrst",    "xsyndata", "xsynack",  "xwssize",     "xhttp",
+                                          "xrst",    "xsyndata", "xsynack",  "xwssize",     "xwssizefixer", "xhttp",
                                           "xtlsclone", "xtag",   "xsend",    "xmod",        "xrepeat",
                                           "xwhen",   "xstop",   "xcutoff"};
     static const char *const udp_out[] = {"xfake", "xtag", "xsend", "xmod", "xudplen", "xdhtdn",
@@ -595,7 +595,8 @@ TEST(xgen_coverage)
     /* client-only actions stay off the server, and its inbound forest has none */
     for (int i = 0; i < g_ncov; i++)
         CHECK(strcmp(g_cov[i].kind, "xhostfake") && strcmp(g_cov[i].kind, "xsyndata") &&
-              strcmp(g_cov[i].kind, "xtlsclone") && strcmp(g_cov[i].kind, "xhttp"));
+              strcmp(g_cov[i].kind, "xtlsclone") && strcmp(g_cov[i].kind, "xhttp") &&
+              strcmp(g_cov[i].kind, "xwssizefixer"));
     {
         void *x = NULL;
         int kids = 0;

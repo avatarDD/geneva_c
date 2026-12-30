@@ -336,7 +336,7 @@ static int check_http(const xact *a, sbuf *err)
         sb_puts(err, "xhttp: nothing to do (domcase, hostcase, methodeol, unixeol)");
         return -1;
     }
-    if (sp && sp[0] != '%' && sp[0] != '#' && strlen(sp[0] == '\\' ? sp + 1 : sp) != 4) {
+    if (sp && !xa_is_prefixed(sp) && strlen(xa_skip_escape(sp)) != 4) {
         sb_printf(err, "xhttp: invalid host spelling '%s'", sp);
         return -1;
     }

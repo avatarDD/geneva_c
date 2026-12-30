@@ -10,6 +10,7 @@
 
 #include "blob.h"
 #include "l7.h"
+#include "log.h"
 #include "markers.h"
 #include "tls.h"
 #include "xact.h"
@@ -34,10 +35,9 @@ int xa_check_markers(const xact *a, const char *key, int range, sbuf *err)
     for (int i = 0; i < a->np; i++)
         if (!strcmp(a->p[i].k, key))
             v = a->p[i].v;
-    if (!v || v[0] == '#' || v[0] == '%')
+    if (!v || xa_is_prefixed(v))
         return 0;
-    if (v[0] == '\\')
-        v++;
+    v = xa_skip_escape(v);
     n = xmarker_list_parse(v, m, XMARKER_MAX, err);
     if (n < 0)
         return -1;
@@ -56,11 +56,11 @@ int xa_check_num(const xact *a, const char *key, int64_t lo, int64_t hi, sbuf *e
             v = a->p[i].v;
     if (!v)
         return 0;
-    if (v[0] == '#' || v[0] == '%')
+    if (xa_is_prefixed(v))
         return 0;
     {
         int64_t x;
-        if (xa_parse_int(v[0] == '\\' ? v + 1 : v, &x) < 0 || x < lo || x > hi) {
+        if (xa_parse_int(xa_skip_escape(v), &x) < 0 || x < lo || x > hi) {
             sb_printf(err, "bad %s \"%s\"", key, v);
             return -1;
         }
@@ -243,7 +243,7 @@ int xa_tlsmod_list(xrun *r, const char *v, tls_modspec *m)
 int xa_check_tlsmod(const xact *a, const char *who, sbuf *err)
 {
     const char *tm = xa_raw(a, "tlsmod");
-    if (tm && tm[0] != '%' && tm[0] != '#') {
+    if (tm && !xa_is_prefixed(tm)) {
         tls_modspec m;
         if (tls_mod_parse(tm, &m) < 0) {
             sb_printf(err, "%s: invalid tls mod list \"%s\"", who, tm);
@@ -527,7 +527,7 @@ static int check_disorder(const xact *a, sbuf *err)
         for (int i = 0; i < a->np; i++)
             if (!strcmp(a->p[i].k, "seqovl"))
                 v = a->p[i].v;
-        if (v && v[0] != '#' && v[0] != '%' && xmarker_parse(v, &m) < 0) {
+        if (v && !xa_is_prefixed(v) && xmarker_parse(xa_skip_escape(v), &m) < 0) {
             sb_printf(err, "bad seqovl marker \"%s\"", v);
             return -1;
         }
@@ -733,7 +733,7 @@ static int check_faked(const xact *a, sbuf *err)
         for (int i = 0; i < a->np; i++)
             if (!strcmp(a->p[i].k, "pos"))
                 v = a->p[i].v;
-        if (v && v[0] != '#' && v[0] != '%' && xmarker_list_parse(v, m, XMARKER_MAX, err) != 1) {
+        if (v && !xa_is_prefixed(v) && xmarker_list_parse(xa_skip_escape(v), m, XMARKER_MAX, err) != 1) {
             if (!err->len)
                 sb_printf(err, "pos takes one marker");
             return -1;
@@ -756,7 +756,7 @@ static int check_fakeddisorder(const xact *a, sbuf *err)
     for (int i = 0; i < a->np; i++)
         if (!strcmp(a->p[i].k, "seqovl"))
             v = a->p[i].v;
-    if (v && v[0] != '#' && v[0] != '%' && xmarker_parse(v, &m) < 0) {
+    if (v && !xa_is_prefixed(v) && xmarker_parse(xa_skip_escape(v), &m) < 0) {
         sb_printf(err, "bad seqovl marker \"%s\"", v);
         return -1;
     }
@@ -1060,6 +1060,121 @@ static void run_wssize(const xact *a, gpkt *p, xrun *r)
     pass(r, p);
 }
 
+/* zapret2's wssize_fixer: wssize, then after the cutoff the window grows
+ * back by the scale factor the packet's direction lost */
+typedef struct {
+    int has_cut;
+    int cut_prefixed; /* resolved on the packet */
+    xpos cut;
+} wfix_args;
+
+static int check_wssizefixer(const xact *a, sbuf *err)
+{
+    const char *fc = xa_raw(a, "forced_cutoff");
+    if (xa_has(a, "forced_cutoff") && (!fc || !*fc)) {
+        sb_puts(err, "xwssizefixer: forced_cutoff needs a list of payloads");
+        return -1;
+    }
+    return check_wsize(a, err);
+}
+
+static int prepare_wssizefixer(xact *a, sbuf *err)
+{
+    wfix_args *w = xcalloc(1, sizeof(*w));
+    const char *v = xa_raw(a, "cutoff");
+    a->priv = w;
+    if (!xa_has(a, "cutoff"))
+        return 0;
+    if (!v || !*v) {
+        sb_puts(err, "xwssizefixer: cutoff needs a position");
+        return -1;
+    }
+    w->has_cut = 1;
+    if (xa_is_prefixed(v)) {
+        w->cut_prefixed = 1;
+        return 0;
+    }
+    if (xpos_parse(xa_skip_escape(v), &w->cut) < 0) {
+        sb_printf(err, "xwssizefixer: invalid cutoff pos '%s'", v);
+        return -1;
+    }
+    return 0;
+}
+
+static void release_wssizefixer(xact *a)
+{
+    free(a->priv);
+    a->priv = NULL;
+}
+
+static void run_wssizefixer(const xact *a, gpkt *p, xrun *r)
+{
+    const wfix_args *w = a->priv;
+    const char *fc;
+    xpos cut;
+    int has_cut = 0, delta, trig = 0, has_scale;
+    int64_t sc = -1;
+    if (tcp_only(r, p))
+        return;
+    if (!r->f) {
+        xa_log(r, "not possible without conntrack");
+        pass(r, p);
+        return;
+    }
+    has_scale = xa_has(a, "scale") && xa_num(r, "scale", -1, 0, 255, &sc) == 0;
+    delta = xa_wfix_delta(r, has_scale, has_scale ? sc : -1);
+    if (xa_wfix_active(r)) {
+        if (p->window > 0) {
+            unsigned old = p->window;
+            uint32_t nw = (uint32_t)old << delta; /* delta <= 14, the RFC 7323 limit */
+            if (nw > 0xFFFF)
+                nw = 0xFFFF;
+            p->window = (uint16_t)nw;
+            xa_log(r, "fix winsize from %u to %u scale_delta %d", old, (unsigned)nw, delta);
+            xa_modified(p);
+        }
+        pass(r, p);
+        return;
+    }
+    if (w && w->has_cut && xa_wfix_pending(r)) {
+        if (w->cut_prefixed) {
+            const char *v = xa_arg(r, "cutoff", NULL);
+            if (!v || xpos_parse(v, &cut) < 0) {
+                LOGW("xact", "%s: invalid cutoff pos '%s'", a->kind->name, v ? v : "");
+                xa_wfix_done(r);
+                xa_cutoff(r);
+                pass(r, p);
+                return;
+            }
+        } else {
+            cut = w->cut;
+        }
+        has_cut = 1;
+    }
+    wsize_rewrite(r, p);
+    fc = xa_arg(r, "forced_cutoff", NULL);
+    if (p->payload_len && (!fc || xa_in_list(fc, r->l7name))) {
+        trig = 1;
+        xa_log(r, "forced cutoff");
+    } else if (has_cut) {
+        xside_view v;
+        const ct_side *d = r->c && r->c->reverse ? &r->f->server : &r->f->client;
+        ct_view(d, &v);
+        if (xpos_check_from(&v, &cut)) {
+            trig = 1;
+            xa_log(r, "pos cutoff reached");
+        }
+    }
+    if (trig) {
+        xa_wfix_done(r);
+        if (delta > 0)
+            xa_wfix_start(r);
+        else
+            xa_cutoff(r);
+    }
+    pass(r, p);
+}
+
 static int check_syndata(const xact *a, sbuf *err)
 {
     return xa_check_blob(a, "blob", err) < 0 || xa_check_tlsmod(a, "xsyndata", err) < 0 ? -1 : 0;
@@ -1158,6 +1273,7 @@ static const char *const k_faked[] = {"pos",  "nofake1", "nofake2", "nofake3", "
 static const char *const k_synacksplit[] = {"mode", NULL};
 static const char *const k_wsize[] = {"wsize", "scale", NULL};
 static const char *const k_wssize[] = {"wsize", "scale", "forced_cutoff", NULL};
+static const char *const k_wssizefixer[] = {"wsize", "scale", "forced_cutoff", "cutoff", NULL};
 static const char *const k_syndata[] = {"blob", "tlsmod", NULL};
 static const char *const k_rst[] = {"rstack", NULL};
 
@@ -1168,6 +1284,8 @@ const xa_kind xa_synacksplit = {"xsynacksplit", 1, 0, STD_RAW, k_synacksplit, ch
 const xa_kind xa_synack = {"xsynack", 1, 0, STD_RAW, NULL, NULL, run_synack, NULL, NULL};
 const xa_kind xa_wsize = {"xwsize", 1, 1, 0, k_wsize, check_wsize, run_wsize, NULL, NULL};
 const xa_kind xa_wssize = {"xwssize", 1, 1, 0, k_wssize, check_wssize, run_wssize, NULL, NULL};
+const xa_kind xa_wssizefixer = {"xwssizefixer", 1, 1, 0, k_wssizefixer, check_wssizefixer, run_wssizefixer,
+                                prepare_wssizefixer, release_wssizefixer};
 const xa_kind xa_syndata = {"xsyndata", 1, 0, XS_FOOL | STD_RAW, k_syndata, check_syndata, run_syndata, NULL,
                              NULL};
 const xa_kind xa_rst = {"xrst", 1, 0, STD_ALL, k_rst, check_rst, run_rst, NULL, NULL};

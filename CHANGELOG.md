@@ -3,8 +3,11 @@
 Протокол событий и управления — `proto 1` во всех версиях 1.x и 2.x: новые
 поля, события и команды только добавляются.
 
-## Unreleased
+## v2.0.6
 
+- Префикс аргументов `-#имя` (zapret2 v1.0.9): отрицательная длина блоба
+  в параметрах x-действий; экранирование `\-#`, `\#`, `\%` оставляет
+  префикс буквальным (`docs/EXT.md`, X5a; `docs/PARITY.md`, H17).
 - `--ext-workers` (X10a) на Windows: N воркеров на одном общем хэндле
   WinDivert, движок шардит пакеты по потокам (`engine_shard`: FNV-1a по
   4-tuple, симметричный Xor), переполнение очереди воркера — отправка
@@ -14,6 +17,20 @@
   тот же, что у драйвера (32–16384). `test_threads` в `tests/test_engine.c`
   кросс-платформенный (loopback UDP-пары вместо пайпов); в smoke
   `tests/windows/smoke.ps1` — секция X10a (`--ext-workers 4`).
+- `xwssizefixer` (X5b, `wssize_fixer` zapret2 v1.0.9): как `xwssize`
+  (окно и масштаб до отсечки), затем окно пакетов растёт обратно на
+  потерянный масштаб; отсечка по `forced_cutoff` или позиции `cutoff`
+  (`docs/EXT.md`, X5b; `docs/PARITY.md`, G11a).
+- Тюнер (`--ext-tune`, X11a): `standard_success_detector` zapret2
+  v1.0.9 — успех и по HTTP-ответу сервера, когда имя хоста потока
+  известно и не задан `no_http_redirect`, кроме 302/307 на чужой домен
+  второго уровня или чужой IP-литерал (DPI-редирект) (`docs/EXT.md`,
+  X11a; `docs/PARITY.md`, K4).
+- Сверка паритета перенесена на zapret2 v1.0.9 (`docs/PARITY.md`):
+  фильтр приложений winws2 (`--applist`, `--filter-applist*`,
+  `--filter-app-status`) и режим `--interpreter` не переносятся и
+  описаны отклонением (`docs/PARITY.md`, B10, M5; фильтр приложений —
+  `docs/EXT.md`, X13c).
 
 ## v2.0.5
 

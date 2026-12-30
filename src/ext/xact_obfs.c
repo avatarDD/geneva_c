@@ -248,11 +248,11 @@ static int check_wgobfs(const xact *a, sbuf *err)
     }
     if (xa_check_num(a, "padmin", 0, 65535, err) < 0 || xa_check_num(a, "padmax", 0, 65535, err) < 0)
         return -1;
-    if ((!mn || (mn[0] != '#' && mn[0] != '%')) && (!mx || (mx[0] != '#' && mx[0] != '%'))) {
+    if ((!mn || !xa_is_prefixed(mn)) && (!mx || !xa_is_prefixed(mx))) {
         if (mn)
-            xa_parse_int(mn, &a1);
+            xa_parse_int(xa_skip_escape(mn), &a1);
         if (mx)
-            xa_parse_int(mx, &a2);
+            xa_parse_int(xa_skip_escape(mx), &a2);
         if (a1 > a2) {
             sb_puts(err, "xwgobfs: padmin>padmax");
             return -1;
@@ -268,8 +268,9 @@ static int prepare_wgobfs(xact *a, sbuf *err)
     const char *s = xa_raw(a, "secret");
     wg_priv *w;
     (void)err;
-    if (!s || s[0] == '%' || s[0] == '#')
+    if (!s || xa_is_prefixed(s))
         return 0; /* known on the packet */
+    s = xa_skip_escape(s);
     w = xmalloc(sizeof(*w));
     wg_key((const uint8_t *)s, strlen(s), w->key);
     a->priv = w;
@@ -687,11 +688,11 @@ static int check_synhide(const xact *a, sbuf *err)
         xa_check_num(a, "ghost", 1, 255, err) < 0 || xa_check_num(a, "ghost6", 1, 255, err) < 0 ||
         xa_check_flag(a, "synack", err) < 0)
         return -1;
-    if (o && o[0] != '%' && (hex_decode(o, buf, 38) < 0)) {
+    if (o && !xa_is_prefixed(o) && (hex_decode(xa_skip_escape(o), buf, 38) < 0)) {
         sb_puts(err, "xsynhide: invalid opt value");
         return -1;
     }
-    if (x && x[0] != '%' && hex_decode(x, buf, sizeof(buf)) != 4) {
+    if (x && !xa_is_prefixed(x) && hex_decode(xa_skip_escape(x), buf, sizeof(buf)) != 4) {
         sb_puts(err, "xsynhide: invalid xorseq value");
         return -1;
     }

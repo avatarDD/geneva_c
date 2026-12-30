@@ -6,9 +6,10 @@
  *   xfake{blob=fake_default_tls;tlsmod=rnd,dupsid;ttl=auto:-2:3-20;repeats=2}
  *
  * Parameters are "key=value" or "key" alone, separated by ";". A value may
- * start with "#name" (the length of blob name), "%name" (the bytes of blob
- * name) or "\" (a "#" or "%" meant literally), resolved on every packet as
- * zapret2's apply_arg_prefix does. Keys take the names of the roadmap
+ * start with "#name" (the length of blob name), "-#name" (its negated
+ * length), "%name" (the bytes of blob name) or "\" (a "#", "%" or "-#"
+ * meant literally), resolved on every packet as zapret2's
+ * apply_arg_prefix does. Keys take the names of the roadmap
  * ("ttl", "seq", "md5", ...) or zapret2's ("ip_ttl", "tcp_seq",
  * "tcp_md5", ...). An x-action makes its own packets (fakes, parts) with
  * their fooling and hands the packet to its subtree or absorbs it
@@ -138,6 +139,11 @@ struct xrun {
 /* An argument: NULL when absent, "" for a flag; prefixes resolved (the
  * bytes and their length in *len, which may hold zero bytes). */
 const char *xa_arg(xrun *r, const char *key, size_t *len);
+/* A value with a prefix resolved on the packet: "#name", "-#name" or
+ * "%name" (1: it is left for the packet). */
+int xa_is_prefixed(const char *v);
+/* A value without the "\" escaping a prefix ("\#", "\%" or "\-#"). */
+const char *xa_skip_escape(const char *v);
 int xa_has(const xact *a, const char *key);
 /* Lua's tonumber for integers: a sign, decimal or 0x hex. 0 or -1. */
 int xa_parse_int(const char *s, int64_t *v);
@@ -161,6 +167,16 @@ int xa_in_list(const char *list, const char *v);
  * (nothing without a flow); xa_is_cut tells */
 void xa_cutoff(xrun *r);
 int xa_is_cut(xrun *r);
+/* xwssizefixer's per-flow state (zapret2's wssize_fixer): xa_wfix_delta
+ * computes the window scale shift once, from the packet's own side of the
+ * flow (scale_arg below that side's scale: the difference, else 0);
+ * xa_wfix_active: the fixer shifts the window till the end of the TCP;
+ * xa_wfix_pending: the cutoff position still waits */
+int xa_wfix_delta(xrun *r, int has_scale, int64_t scale_arg);
+int xa_wfix_active(xrun *r);
+void xa_wfix_start(xrun *r);
+int xa_wfix_pending(xrun *r);
+void xa_wfix_done(xrun *r);
 
 /* The packet's own state (zapret2's desync table): blobs that an action
  * made for the actions after it (xtlsclone) and xtag's label. It lives
@@ -235,7 +251,7 @@ int xgen_mutate(const strat_xgen *g, void **x, int kids);
 
 extern const xa_kind xa_send, xa_mod, xa_fake, xa_split, xa_disorder, xa_tcpseg, xa_hostfake, xa_fakedsplit,
     xa_fakeddisorder;
-extern const xa_kind xa_synacksplit, xa_synack, xa_wsize, xa_wssize, xa_syndata, xa_rst;
+extern const xa_kind xa_synacksplit, xa_synack, xa_wsize, xa_wssize, xa_wssizefixer, xa_syndata, xa_rst;
 extern const xa_kind xa_http, xa_tlsclone, xa_udplen, xa_dhtdn, xa_xlog, xa_tag, xa_pcap;
 extern const xa_kind xa_when, xa_stop, xa_repeat, xa_cutoffk;
 extern const xa_kind xa_oob, xa_tlsrec, xa_drip;

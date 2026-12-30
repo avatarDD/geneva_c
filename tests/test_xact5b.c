@@ -9,6 +9,7 @@
 #include "log.h"
 #include "pcap.h"
 #include "pkt.h"
+#include "plat.h"
 #include "strategy.h"
 #include "test.h"
 #include "util.h"
@@ -154,6 +155,13 @@ TEST(x5b_parse)
     CHECK_STR(perr("[TCP:flags:S]-xsynack-| \\/"), "OK");
     CHECK_STR(perr("\\/ [TCP:flags:SA]-xwsize{wsize=1;scale=6}-|"), "OK");
     CHECK_STR(perr("[TCP:dport:443]-xwssize{wsize=1;scale=6;forced_cutoff=http_req,tls_client_hello}-| \\/"), "OK");
+    CHECK_STR(perr("[TCP:dport:443]-xwssizefixer{wsize=1;scale=2;forced_cutoff=http_req,tls_client_hello;"
+                   "cutoff=n2}-| \\/"),
+              "OK");
+    CHECK_STR(perr("\\/ [TCP:dport:443]-xwssizefixer{scale=2}-|"), "OK");
+    CHECK_STR(perr("[TCP:dport:443]-xwssizefixer-| \\/"), "OK");
+    CHECK_STR(perr("[TCP:dport:443]-xwssizefixer{cutoff=a}-| \\/"), "OK");
+    CHECK_STR(perr("[TCP:dport:443]-xwssizefixer{cutoff=#cp}-| \\/"), "OK");
     CHECK_STR(perr("[TCP:flags:S]-xsyndata{blob=fake_default_tls;tlsmod=rnd;ttl=3}-| \\/"), "OK");
     CHECK_STR(perr("[TCP:flags:PA]-xrst{rstack;payload=all;ttl=2}-| \\/"), "OK");
     CHECK_STR(perr("[UDP:dport:443]-xudplen{min=10;max=100;increment=-2;pattern=0x41;pattern_offset=1}-| \\/"),
@@ -174,6 +182,12 @@ TEST(x5b_parse)
     CHECK(strstr(perr("[TCP:flags:SA]-xwsize{wsize=70000}-| \\/"), "bad wsize"));
     CHECK(strstr(perr("[TCP:flags:SA]-xwsize{ttl=1}-| \\/"), "unknown parameter"));
     CHECK(strstr(perr("[TCP:flags:PA]-xwssize{forced_cutoff}-| \\/"), "forced_cutoff"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{cutoff=nosuch}-| \\/"), "invalid cutoff pos 'nosuch'"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{cutoff}-| \\/"), "cutoff needs a position"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{cutoff=}-| \\/"), "cutoff needs a position"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{forced_cutoff}-| \\/"), "forced_cutoff needs a list of payloads"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{wsize=70000}-| \\/"), "bad wsize"));
+    CHECK(strstr(perr("[TCP:dport:443]-xwssizefixer{ttl=1}-| \\/"), "unknown parameter"));
     CHECK(strstr(perr("[UDP:dport:443]-xudplen{increment=0}-| \\/"), "does nothing"));
     CHECK(strstr(perr("[TCP:flags:PA]-xtlsclone{sni_del}-| \\/"), "'blob' arg required"));
     CHECK(strstr(perr("[TCP:flags:PA]-xtlsclone{blob=c;sni_snt=300}-| \\/"), "bad sni_snt"));
@@ -329,6 +343,185 @@ TEST(x5b_wsize)
     }
 }
 
+/* xwssizefixer: wssize, then after the cutoff the window grows back by the
+ * scale delta of the packet's side */
+static char x5b_wfix_log[512];
+
+static void x5b_wfix_hook(log_level lvl, const char *mod, const char *msg)
+{
+    size_t n;
+    (void)lvl;
+    if (strcmp(mod, "xact"))
+        return;
+    n = strlen(x5b_wfix_log);
+    snprintf(x5b_wfix_log + n, sizeof(x5b_wfix_log) - n, "%s%s", n ? "; " : "", msg);
+}
+
+TEST(x5b_wssizefixer)
+{
+    uint8_t d[200];
+    size_t dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    xl7_view u = view(L7P_UNKNOWN, NULL, 0), h = view(L7P_HTTP_REQ, NULL, 0);
+    run_t r;
+    log_level saved = log_get_level();
+
+    log_set_level(LOG_DEBUG);
+    log_set_hook(x5b_wfix_hook);
+    /* forced cutoff on a listed payload: wsize first, then the fixer from
+     * the next packet on; the window shifts by client.scale - scale = 5 */
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=http_req}-| \\/");
+    r.f.client.scale = 7;
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    CHECK(strstr(x5b_wfix_log, "forced cutoff") != NULL);
+    x5b_wfix_log[0] = 0;
+    put16(d + 34, 64000);
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 65535);
+    CHECK_STR(x5b_wfix_log, "xwssizefixer: fix winsize from 64000 to 65535 scale_delta 5");
+    put16(d + 34, 1000);
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    CHECK_STR(x5b_wfix_log, "xwssizefixer: fix winsize from 1000 to 32000 scale_delta 5");
+    r_close(&r);
+    /* forced_cutoff only on the listed payloads: others get wsize, no fixer */
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=http_req}-| \\/");
+    r.f.client.scale = 7;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    put16(d + 34, 1000);
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    r_close(&r);
+    /* scale equal to the side's scale: delta 0, the instance cuts off */
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=7;forced_cutoff=http_req}-| \\/");
+    r.f.client.scale = 7;
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 64000);
+    CHECK_STR(x5b_wfix_log, "");
+    r_close(&r);
+    /* cutoff=n2: triggers when the side's packet counter reaches 2 */
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=n2}-| \\/");
+    r.f.client.scale = 7;
+    r.f.client.pcounter = 1;
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    CHECK(strstr(x5b_wfix_log, "cutoff") == NULL);
+    r.f.client.pcounter = 2;
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    CHECK(strstr(x5b_wfix_log, "xwssizefixer: pos cutoff reached") != NULL);
+    put16(d + 34, 1000);
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    r_close(&r);
+    /* cutoff=a always, cutoff=x never, s past 2 GB never */
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=a}-| \\/");
+    r.f.client.scale = 7;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    put16(d + 34, 1000);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    r_close(&r);
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=x}-| \\/");
+    r.f.client.scale = 7;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    r_close(&r);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=s1}-| \\/");
+    r.f.client.scale = 7;
+    r.f.client.rseq_over_2g = 1;
+    r.f.client.seq_last = 100;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    r_close(&r);
+    /* no flow: logged, no wsize, no cutoff */
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=http_req}-| \\/");
+    r.f.client.scale = 7;
+    r.c.f = NULL;
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 64000);
+    CHECK_STR(x5b_wfix_log, "xwssizefixer: not possible without conntrack");
+    r.c.f = &r.f;
+    r_close(&r);
+    /* non-TCP: the instance cuts off; the TCP after it passes as is */
+    {
+        uint8_t ub[100];
+        size_t un = mk(ub, 1, 0, NULL, 0, "GET", 3);
+        dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+        r_open(&r, "[IP:ttl:64]-xwssizefixer{wsize=100;scale=2;forced_cutoff=http_req}-| \\/");
+        r.f.client.scale = 7;
+        r_pkt(&r, DIR_OUT, ub, un, &u);
+        CHECK_INT(r.out.n, 1);
+        r_pkt(&r, DIR_OUT, d, dn, &h);
+        CHECK(r.out.n == 1 && r.out.v[0]->window == 64000);
+        r_close(&r);
+    }
+    /* inbound forest: the delta is the server's scale (reverse = 1) */
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "\\/ [TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=http_req}-|");
+    r.f.server.scale = 7;
+    r.c.reverse = 1;
+    r_pkt(&r, DIR_IN, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    put16(d + 34, 1000);
+    r_pkt(&r, DIR_IN, d, dn, &h);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    r_close(&r);
+    /* a prefixed cutoff: the blob is resolved on the packet; a bad one logs
+     * and cuts the instance off */
+    blob_reset();
+    CHECK_INT(blob_opt("cp:0x6e32", NULL), 0);
+    CHECK_INT(blob_opt("bad:0x4142", NULL), 0);
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=%cp}-| \\/");
+    r.f.client.scale = 7;
+    r.f.client.pcounter = 1;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    r.f.client.pcounter = 2;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 100);
+    put16(d + 34, 1000);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 32000);
+    r_close(&r);
+    dn = mk(d, 0, P | A, NULL, 0, "GET", 3);
+    r_open(&r, "[TCP:dport:443]-xwssizefixer{wsize=100;scale=2;forced_cutoff=no;cutoff=%bad}-| \\/");
+    r.f.client.scale = 7;
+    x5b_wfix_log[0] = 0;
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 64000);
+    CHECK(strstr(x5b_wfix_log, "xwssizefixer: invalid cutoff pos 'AB'") != NULL);
+    CHECK(strstr(x5b_wfix_log, "xwssizefixer: cutoff") != NULL);
+    r_pkt(&r, DIR_OUT, d, dn, &u);
+    CHECK(r.out.n == 1 && r.out.v[0]->window == 64000);
+    r_close(&r);
+    blob_reset();
+    log_set_hook(NULL);
+    log_set_level(saved);
+}
+
 TEST(x5b_syndata_rst)
 {
     static const char req[] = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
@@ -423,6 +616,98 @@ TEST(x5b_udp)
         CHECK(r.out.n == 1 && !strcmp(pl(r.out.v[0]), dht));
         r_close(&r);
     }
+}
+
+/* "-#name": the negated length of a blob, and the "-" escape */
+static char x5b_xlog[512];
+static char x5b_xwarn[512];
+
+static void x5b_xlog_hook(log_level lvl, const char *mod, const char *msg)
+{
+    (void)lvl;
+    if (!strcmp(mod, "xlog"))
+        snprintf(x5b_xlog, sizeof(x5b_xlog), "%s", msg);
+    else if (!strcmp(mod, "xact")) {
+        size_t n = strlen(x5b_xwarn);
+        snprintf(x5b_xwarn + n, sizeof(x5b_xwarn) - n, "%s%s", n ? "; " : "", msg);
+    }
+}
+
+TEST(x5b_neg_prefix)
+{
+    static const char ten[] = "0123456789";
+    uint8_t b[300];
+    xl7_view q = view(L7P_QUIC_INITIAL, NULL, 0);
+    run_t r;
+    log_level saved = log_get_level();
+    size_t n;
+
+    blob_reset();
+    CHECK_STR(perr("[UDP:dport:443]-xudplen{increment=-#n2}-| \\/"), "OK");
+    CHECK_STR(perr("[TCP:flags:PA]-xsplit{pos=5;seqovl=-#n2}-| \\/"), "OK");
+    CHECK_INT(blob_opt("n2:0x4142", NULL), 0);
+    n = mk(b, 1, 0, NULL, 0, ten, sizeof(ten) - 1);
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#n2}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && !strcmp(pl(r.out.v[0]), "01234567"));
+    r_close(&r);
+    /* longer than the payload: it will not shrink to nothing */
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#fake_default_http}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
+    r_close(&r);
+    /* a missing blob: the action is skipped with a warning, the packet passes */
+    log_set_level(LOG_DEBUG);
+    log_set_hook(x5b_xlog_hook);
+    x5b_xwarn[0] = 0;
+    once(&r, "[UDP:dport:443]-xudplen{increment=-#nosuch}-| \\/", b, n, &q);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 10);
+    CHECK(strstr(x5b_xwarn, "blob \"nosuch\" of increment unavailable") != NULL);
+    CHECK(strstr(x5b_xwarn, "xudplen: bad increment") != NULL);
+    r_close(&r);
+    /* a common argument: the same skip, the warning names the parameter */
+    x5b_xwarn[0] = 0;
+    n = mk(b, 0, P | A, NULL, 0, "abc", 3);
+    once(&r, "[TCP:flags:PA]-xfake{blob=fake_default_http;ttl=#nosuch}-| \\/", b, n, NULL);
+    CHECK(r.out.n == 1 && r.out.v[0]->payload_len == 3 && !r.out.v[0]->xgen);
+    CHECK(strstr(x5b_xwarn, "blob \"nosuch\" of ttl unavailable") != NULL);
+    CHECK(strstr(x5b_xwarn, "xfake: ttl: cannot resolve \"#nosuch\"") != NULL);
+    r_close(&r);
+    log_set_hook(NULL);
+    /* "\" escapes: "-#x", "#x" and "%x" stay literal */
+    log_set_level(LOG_INFO);
+    log_set_hook(x5b_xlog_hook);
+    n = mk(b, 0, P | A, NULL, 0, "abc", 3);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\-#x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "-#x out ") != NULL);
+    r_close(&r);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\#x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "#x out ") != NULL);
+    r_close(&r);
+    x5b_xlog[0] = 0;
+    once(&r, "[TCP:flags:PA]-xlog{msg=\\%x}-| \\/", b, n, NULL);
+    CHECK(strstr(x5b_xlog, "%x out ") != NULL);
+    r_close(&r);
+    /* a zero-length blob: "-#" gives "0", as zapret2's tostring(-#blob) does */
+    {
+        char path[80], spec[128];
+        FILE *f;
+        snprintf(path, sizeof(path), "geneva-test-x5b-%d.empty", (int)plat_getpid());
+        f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f)
+            fclose(f);
+        snprintf(spec, sizeof(spec), "z0:%s", path);
+        CHECK_INT(blob_opt(spec, NULL), 0);
+        remove(path);
+        x5b_xlog[0] = 0;
+        once(&r, "[TCP:flags:PA]-xlog{msg=-#z0}-| \\/", b, n, NULL);
+        CHECK(strstr(x5b_xlog, "0 out ") != NULL && strstr(x5b_xlog, "-0 out ") == NULL);
+        r_close(&r);
+    }
+    log_set_hook(NULL);
+    log_set_level(saved);
+    blob_reset();
 }
 
 /* ---- tls_client_hello_mod ---------------------------------------------------------- */
@@ -742,8 +1027,10 @@ void suite_xact5b(void)
     RUN(x5b_http);
     RUN(x5b_synack);
     RUN(x5b_wsize);
+    RUN(x5b_wssizefixer);
     RUN(x5b_syndata_rst);
     RUN(x5b_udp);
+    RUN(x5b_neg_prefix);
     RUN(x5b_tlsclone_mod);
     RUN(x5b_tlsclone_records);
     RUN(x5b_tlsclone_tree);

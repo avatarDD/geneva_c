@@ -164,7 +164,7 @@ static const uint8_t *find_ci(const uint8_t *s, size_t n, const char *x)
     size_t k = strlen(x);
     for (size_t i = 0; k && i + k <= n; i++) {
         size_t j = 0;
-        while (j < k && toupper(s[i + j]) == toupper((unsigned char)x[j]))
+        while (j < k && toupper((unsigned char)s[i + j]) == toupper((unsigned char)x[j]))
             j++;
         if (j == k)
             return s + i;
@@ -187,7 +187,7 @@ int l7_http_header(const uint8_t *d, size_t n, const char *hdr, char *out, size_
     if (out && cap) {
         size_t l = (size_t)(s - p) < cap ? (size_t)(s - p) : cap - 1;
         for (size_t i = 0; i < l; i++)
-            out[i] = (char)tolower(p[i]);
+            out[i] = (char)tolower((unsigned char)p[i]);
         out[l] = 0;
     }
     return 1;
@@ -287,7 +287,7 @@ int l7_http_dpi_redirect(const uint8_t *d, size_t n, const char *host)
     if (strlen((const char *)dh) != strlen((const char *)drh))
         return 1;
     for (; *dh; dh++, drh++)
-        if (tolower(*dh) != tolower(*drh))
+        if (tolower((unsigned char)*dh) != tolower((unsigned char)*drh))
             return 1;
     return 0;
 }
@@ -408,7 +408,7 @@ static int sni_out(const uint8_t *ext, size_t elen, char *out, size_t cap)
         if (sl >= cap)
             sl = cap - 1;
         for (size_t i = 0; i < sl; i++)
-            out[i] = (char)tolower(ext[i]);
+            out[i] = (char)tolower((unsigned char)ext[i]);
         out[sl] = 0;
     }
     return 1;

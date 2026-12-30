@@ -40,6 +40,13 @@ int xrange_parse(const char *s, char def_mode, xrange *r, sbuf *err);
 /* Prints the canonical zapret2 form ("n1-n5", "a", "x"). */
 void xrange_print(const xrange *r, sbuf *out);
 
+/* One position, the whole string (no default mode): a letter and, for n, d,
+ * b, s, p, a number; "a" and "x" take none. Returns 0, or -1. */
+int xpos_parse(const char *s, xpos *p);
+/* zapret2's pos_check_from: the flow is at or past the position ("a": always,
+ * "x": never, without a flow: only "a"). */
+int xpos_check_from(const xside_view *v, const xpos *p);
+
 uint64_t xpos_get(const xside_view *v, char mode);
 /* v NULL: no tracked flow. */
 int xrange_in(const xside_view *v, const xrange *r);

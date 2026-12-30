@@ -141,11 +141,13 @@ jobs:
       - run: make -j"$(nproc)" CC=musl-gcc STATIC=1 SMALL=1 CFLAGS="-Werror" test
       # X13c: the same static build on an Android-shaped root (no /etc/resolv.conf, no /tmp)
       - run: sudo tests/e2e/android_env.sh build/geneva
-      # the size of src/ext/ in the router build is followed by hand:
-      # tools/ext_size.sh (no CI budget)
-      # baseline 2026-11-26 (061a2e7, gcc STATIC=1 SMALL=1): 1880176 bytes
-      # with --ext, 1428592 without, +451584 (stripped binaries, как
-      # меряет tools/ext_size.sh)
+      # size of src/ext/ in the router build; the budget catches accidental
+      # growth and is raised as each stage lands
+      # baseline 2026-12-29 (1ab9ec4, musl-gcc STATIC=1 SMALL=1, stripped as
+      # tools/ext_size.sh measures): 818192 with --ext, 383024 without,
+      # +435168; with EXT_CRYPTO=0: 810000 / 383024 / +426976
+      - run: tools/ext_size.sh 450560 CC=musl-gcc CFLAGS="-Werror"
+      - run: tools/ext_size.sh 442368 CC=musl-gcc CFLAGS="-Werror" EXT_CRYPTO=0
       # the fuzz targets on musl (fork, alarm, fmemopen), seeds and 2000 inputs each
       - run: build/geneva selftest --ext --fuzz 2000 --seed 1
       - run: ls -la build/geneva && file build/geneva

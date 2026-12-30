@@ -184,6 +184,7 @@ TEST(obfs_parse)
     CHECK_STR(parse_err("[UDP:dport:443]-xwgobfs{secret=x}-| \\/"), "OK");
     CHECK_STR(parse_err("[UDP:dport:443]-xwgobfs-| \\/"), "xwgobfs: secret required");
     CHECK_STR(parse_err("[UDP:dport:443]-xwgobfs{secret=x;padmin=5;padmax=4}-| \\/"), "xwgobfs: padmin>padmax");
+    CHECK_STR(parse_err("[UDP:dport:443]-xwgobfs{secret=x;padmin=\\#12;padmax=4}-| \\/"), "bad padmin \"\\#12\"");
 #  else
     CHECK(strstr(parse_err("[UDP:dport:443]-xwgobfs{secret=x}-| \\/"), "no cryptography"));
 #  endif
@@ -198,6 +199,7 @@ TEST(obfs_parse)
     CHECK(strstr(parse_err("[UDP:dport:443]-xudp2icmp{cgnat=1}-| \\/"), "cgnat"));
     CHECK_STR(parse_err("[TCP:dport:443]-xsynhide{magic=foo}-| \\/"), "xsynhide: invalid magic mode 'foo'");
     CHECK_STR(parse_err("[TCP:dport:443]-xsynhide{xorseq=0102}-| \\/"), "xsynhide: invalid xorseq value");
+    CHECK_STR(parse_err("[TCP:dport:443]-xsynhide{magic=opt;opt=\\#0102}-| \\/"), "xsynhide: invalid opt value");
     CHECK(strstr(parse_err("[TCP:dport:443]-xsynhide{x2=16}-| \\/"), "x2"));
     CHECK_STR(parse_err("[TCP:dport:443]-xsynhide{synack;ghost=3;magic=opt;kind=253;opt=0102;xorseq=deadbeef}-| \\/"),
               "OK");
