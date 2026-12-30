@@ -208,6 +208,12 @@ geneva.exe ctl -c tcp:47201 -t T reload_filter
   `--priority`): WinDivert на одном уровне приоритета отдаёт пакет только
   одному хэндлу (`docs/ENGINE.md`, «Несколько экземпляров»).
 - `--first N` на Windows считает движок (`stats.passed_first`).
+- `--ext-workers N` на Windows (при `--ext`): N потоков-воркеров делят один
+  хэндл WinDivert, потоки раскладываются по адресам и портам
+  (`engine_shard`), пакеты обоих направлений одного потока идут в одного
+  воркера. Переполнение очереди воркера — пакет уходит нетронутым мимо
+  стратегии и растёт `stats.overruns` (`docs/EXT.md`, X10a;
+  `docs/PARITY.md`, A1). В `version --json` это флаг `ext_workers`.
 
 ## Server-side
 
