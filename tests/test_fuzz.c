@@ -194,6 +194,40 @@ TEST(fuzz_empty_hex_blob)
     sb_free(&e);
 }
 
+/* found by fuzzing: "[L7:host:]]]-|" prints as "[L7:host:]]-|", and the
+ * second read loses the other "]" to the Geneva quirk, leaving an empty
+ * host that the L7 trigger refuses (the strategy target aborted on it) */
+TEST(fuzz_trigger_bracket_quirk)
+{
+    static const char *const in[] = {
+        "[L7:host:]]]-|",
+        "[L7:host:]]]-| \\/",
+        "[META:ifin:]]]-| \\/",
+        "[TCP:load:a]]]-drop-| \\/",
+        "[TCP:load:a]]b]-drop-| \\/",
+    };
+    xfuzz_init();
+    for (size_t i = 0; i < ARRAY_LEN(in); i++)
+        xfuzz_run(xfuzz_find("strategy"), (const uint8_t *)in[i], strlen(in[i]));
+    /* the first print is as Geneva's: one "]" less */
+    {
+        sbuf e;
+        strategy *s;
+        sb_init(&e);
+        s = strategy_parse("[L7:host:]]]-|", &e);
+        CHECK(s != NULL);
+        if (s) {
+            sbuf o;
+            sb_init(&o);
+            strategy_print(s, &o);
+            CHECK_STR(o.data, "[L7:host:]]-| \\/");
+            sb_free(&o);
+        }
+        strategy_free(s);
+        sb_free(&e);
+    }
+}
+
 void suite_fuzz(void)
 {
     log_level lv = log_get_level();
@@ -206,6 +240,7 @@ void suite_fuzz(void)
     RUN(fuzz_json_int_range);
     RUN(fuzz_icmp_empty);
     RUN(fuzz_empty_hex_blob);
+    RUN(fuzz_trigger_bracket_quirk);
     ext_reset();
     log_set_quiet(0);
     log_set_level(lv);

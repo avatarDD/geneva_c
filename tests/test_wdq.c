@@ -48,8 +48,22 @@ static void test_queue(void)
     CHECK_INT(wdq_take_overruns(&q), 1);
     CHECK_INT(wdq_take_overruns(&q), 0); /* taken once */
 
-    /* the wake byte is there for the worker's poll */
-    CHECK(recv(q.wake_rx, b, sizeof(b), 0) >= 1);
+    /* the wake byte is there for the worker's poll: loopback delivery is
+     * asynchronous (seen on FreeBSD), so wait for it instead of a bare recv */
+    {
+        plat_pollfd p;
+        int got = 0;
+        p.fd = q.wake_rx;
+        p.events = POLLIN;
+        p.revents = 0;
+        for (int i = 0; i < 100 && !got; i++) {
+            if (plat_poll(&p, 1, 20) > 0 && (p.revents & POLLIN) &&
+                recv(q.wake_rx, b, sizeof(b), 0) >= 1)
+                got = 1;
+            p.revents = 0;
+        }
+        CHECK(got);
+    }
 
     /* FIFO out, in order */
     for (unsigned i = 1; i <= TQ_CAP; i++) {

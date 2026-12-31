@@ -302,26 +302,37 @@ static void t_strategy(const uint8_t *d, size_t n)
     if (s) {
         jw w;
         strategy_print(s, &a);
+        /* Geneva's quirk, kept: a trigger whose text ends in "]" (a value
+         * ending in "]") loses one "]" each time it is read
+         * ("[TCP:load:a]]-drop-|" prints as "[TCP:load:a]-drop-|"), so
+         * such a text is not stable. The last read can also leave an
+         * empty value, which the L7 and META triggers refuse
+         * ("[L7:host:]]]-|" prints as "[L7:host:]]-|", and that one is a
+         * bad host): after a print with "]]-" the read-back may fail or
+         * differ, so only the parse and print paths are exercised. The
+         * "]]-" gate stays off a "]]" inside a value ("[TCP:load:a]]b]-") */
+        int quirk = strstr(a.data, "]]-") != NULL;
+        sb_reset(&err);
         s2 = strategy_parse(a.data, &err);
-        if (!s2)
+        if (!s2 && !quirk) {
             fprintf(stderr, "geneva fuzz: \"%s\" does not parse back: %s\n", a.data, err.data);
-        XFUZZ_CHECK(s2 != NULL);
-        strategy_print(s2, &b);
-        /* Geneva's quirk, kept: a trigger value ending in "]" loses one
-         * "]" each time it is read ("[TCP:load:a]]-drop-|" prints as
-         * "[TCP:load:a]-drop-|"), so such a text is not stable */
-        if (strstr(a.data, "]]"))
-            sb_reset(&b), sb_puts(&b, a.data);
-        if (strcmp(a.data, b.data))
-            fprintf(stderr, "geneva fuzz: \"%s\" prints back as \"%s\"\n", a.data, b.data);
-        XFUZZ_CHECK(strcmp(a.data, b.data) == 0);
+            XFUZZ_CHECK(s2 != NULL);
+        }
+        if (s2) {
+            strategy_print(s2, &b);
+            if (!quirk) {
+                if (strcmp(a.data, b.data))
+                    fprintf(stderr, "geneva fuzz: \"%s\" prints back as \"%s\"\n", a.data, b.data);
+                XFUZZ_CHECK(strcmp(a.data, b.data) == 0);
+            }
+        }
+        strategy_free(s2);
         sb_reset(&b);
         strategy_pretty(s, &b);
         sb_reset(&b);
         jw_init(&w, &b);
         strategy_json(s, &w);
         (void)strategy_len(s);
-        strategy_free(s2);
         strategy_free(s);
     }
     sb_free(&err);
